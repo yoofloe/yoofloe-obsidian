@@ -188,7 +188,7 @@
 .yoofloe-ai .y-ai-result .y-ai-table .y-ai-cell-label { display:none; }
 .yoofloe-ai .y-ai-result .y-ai-table.is-stacked { position:relative; }
 .yoofloe-ai .y-ai-result .y-ai-table.is-stacked :is(table,tbody,tr,td) { display:block; }
-.yoofloe-ai .y-ai-result .y-ai-table.is-stacked thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.yoofloe-ai .y-ai-result .y-ai-table.is-stacked thead { position:absolute; width:1px; height:1px; overflow:hidden; opacity:0; }
 .yoofloe-ai .y-ai-result .y-ai-table.is-stacked tbody tr { padding:4px 0; margin:6px 0; border:1px solid var(--background-modifier-border); border-radius:8px; }
 .yoofloe-ai .y-ai-result .y-ai-table.is-stacked td { width:auto; padding:4px 8px; border:0; }
 .yoofloe-ai .y-ai-result .y-ai-table.is-stacked .y-ai-cell-label { display:block; color:var(--text-muted); font-size:var(--font-ui-smaller); font-weight:var(--font-semibold); user-select:none; }
