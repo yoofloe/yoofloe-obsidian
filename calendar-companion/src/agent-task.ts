@@ -16,6 +16,7 @@ import { AttachmentBudgetPause, OPENAI_UPLOAD_EXPIRY_SECONDS, type AttachmentRun
 import type { SelectionReference } from "./selection-reference";
 import { AUTO_COMPACT_TOKENS, readCompaction, type CompactionItem } from "./conversation-context";
 import { CompactionWindowError, readCompactedWindow, readCompactionResponse } from "./standalone-compaction";
+import { VaultReviewInterrupted, type ReviewDecision } from "./vault-change-review";
 import { findOpenAiModel } from "./openai-models";
 import { WORK_ACTIVITY_LIMIT, workText, type ActivityKind, type ActivityState, type SteerNote, type WorkEvent } from "./work-activity";
 import type { LiveResponseRound, LiveSteerEvent, OpenLiveResponse } from "./responses-socket";
@@ -110,6 +111,16 @@ export class AgentTask {
   private preserveResponseOnUnload = false;
   resolvedResponseId?: string;
   get hasPendingResponse(): boolean { return !!this.pendingResponse; }
+  get hasPendingSteer(): boolean { return this.pendingSteers.length > 0; }
+  async waitForVaultReview(decision: Promise<ReviewDecision>): Promise<ReviewDecision> {
+    this.releaseScreenLock?.();
+    this.releaseScreenLock = undefined;
+    this.update("status", "Waiting for you to review proposed changes.", "waiting");
+    const result = await decision;
+    if (result !== "skip" && !this.stopped && this.options.current() && this.options.appVisible?.() !== false)
+      this.releaseScreenLock = this.options.holdScreen?.();
+    return result;
+  }
   private listeners = new Set<() => void>();
   private stagedCalendarProposal = false;
   constructor(private readonly options: {
@@ -461,10 +472,22 @@ export class AgentTask {
               this.update("tool", toolResult(label, outcome));
             }
             catch (error) {
-              blocked = true; const message = error instanceof Error ? error.message : "This action could not be completed.";
-              result = JSON.stringify({ status: "blocked", message });
-              this.diagnostics?.event("tool", "failed", { ...info, reason: diagnoseLocal(error) });
-              this.update("blocked", message);
+              if (this.stopped || !this.options.current()) break;
+              if (error instanceof VaultReviewInterrupted) {
+                if (error.reason !== "superseded") {
+                  this.diagnostics?.event("tool", "skipped", { ...info, reason: error.reason === "stale" ? "version_conflict" : "rejected" });
+                  this.state = "stopped";
+                  this.update("status", error.message);
+                  break;
+                }
+                result = JSON.stringify({ status: "superseded", message: error.message });
+                this.diagnostics?.event("tool", "skipped", { ...info, reason: "superseded" });
+              } else {
+                blocked = true; const message = error instanceof Error ? error.message : "This action could not be completed.";
+                result = JSON.stringify({ status: "blocked", message });
+                this.diagnostics?.event("tool", "failed", { ...info, reason: diagnoseLocal(error) });
+                this.update("blocked", message);
+              }
             }
             this.calls.set(call.id, { args: fingerprint, result, blocked });
           }
@@ -474,7 +497,7 @@ export class AgentTask {
           this.repeats = action === this.lastAction ? this.repeats + 1 : 1; this.lastAction = action;
           if (this.repeats >= 3) throw Error("The same action returned unchanged results three times. The task stopped to prevent a repeated loop; completed work is kept.");
         }
-        if (this.stopped || !this.options.current()) { this.state = "stopped"; break; }
+        if (this.stopped || !this.options.current() || this.state === "stopped") { this.state = "stopped"; break; }
         this.blockedRounds = roundBlocked ? this.blockedRounds + 1 : 0;
         if (this.blockedRounds >= 3) throw Error("Three consecutive steps could not perform any permitted action. The task stopped without an automatic retry; completed work is kept.");
         if (maximum !== "none" && this.requests === maximum) { this.state = "paused"; this.update("status", "The request limit was reached. Work and the answer are kept. Choose a higher total limit or no request-count limit, then continue this task."); }

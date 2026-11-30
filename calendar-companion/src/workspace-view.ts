@@ -26,6 +26,8 @@ import { ChatCopyControls } from "./chat-copy-view";
 import { ComposerOptions } from "./composer-options";
 import { sizeComposerInput, submitComposerShortcut } from "./composer-input";
 import { addCopyLogsButton, copyDiagnostics, RecentIssuesModal } from "./diagnostics-view";
+import { VaultChangeReviewModal } from "./vault-change-review-modal";
+import { fitChatTables } from "./chat-tables";
 
 export const AI_VIEW = "yoofloe-ai";
 const CALENDAR_STORE = "https://play.google.com/store/apps/details?id=com.yoofloe.calendar";
@@ -59,6 +61,7 @@ export class YoofloeAiView extends ItemView {
   private pendingRender = false;
   private selectingText = false;
   private stopSelectionWatch: (() => void) | null = null;
+  private editReviewModal: VaultChangeReviewModal | null = null;
   private readonly chatCopy: ChatCopyControls;
   private readonly composerOptions: ComposerOptions;
   private libraryOpen = false;
@@ -138,6 +141,7 @@ export class YoofloeAiView extends ItemView {
     this.contentEl.ownerDocument.defaultView?.clearTimeout(this.budgetTimer);
     this.searchEpoch++; if (this.searchTimer !== undefined) this.contentEl.ownerDocument.defaultView?.clearTimeout(this.searchTimer);
     this.unsubscribe?.(); this.stopViewport?.(); this.rendering?.unload();
+    this.editReviewModal?.close();
     this.readChatPosition = null; this.stopOpeningChatFollow = null;
     this.contentEl.ownerDocument.defaultView?.clearInterval(this.durationTimer);
     if (this.saveTimer !== undefined) this.contentEl.ownerDocument.defaultView?.clearTimeout(this.saveTimer);
@@ -210,7 +214,7 @@ export class YoofloeAiView extends ItemView {
     select.addEventListener("change", () => { change(select.value as T); this.work.preview = ""; this.saveSoon(); }); return select;
   }
   private actionReady(): boolean {
-    const w = this.work; return !w.busy && !w.modelSaving && !w.addingAttachments && w.ready && w.configured && !w.limitProblem && (w.canContinue ? w.canResumeWithLimit : w.hasDraft);
+    const w = this.work; return !w.busy && !w.modelSaving && !w.addingAttachments && !w.savingReviewEdits && w.ready && w.configured && !w.limitProblem && (w.canContinue ? w.canResumeWithLimit : w.hasDraft);
   }
   private get settingsExpanded(): boolean { return this.layout === "settings"; }
   private showLayout(section: ViewLayout): void {
@@ -253,6 +257,20 @@ export class YoofloeAiView extends ItemView {
     const w = this.work;
     const header = parent.createDiv({ cls: "y-ai-header" });
     this.viewTabs(header, chatId);
+    if (w.wideWriteAccess) {
+      const writable = w.writeScope === "new" ? "AI can change its new notes." : "AI can change existing notes within the permitted scope.";
+      const warning = this.toolbarButton(header, `${MODE_LABELS[w.mode]} · ${WRITE_SCOPE_LABELS[w.writeScope]}. ${writable} Open Access settings.`, "triangle-alert");
+      warning.classList.add("y-ai-access-warning");
+      warning.addEventListener("click", () => {
+        this.openDetails.add("scope");
+        this.showLayout("settings");
+        const access = this.contentEl.querySelector<HTMLDetailsElement>("details[data-section=scope]");
+        if (!access) return;
+        access.open = true;
+        access.scrollIntoView({ block: "nearest" });
+        access.querySelector("summary")?.focus({ preventScroll: true });
+      });
+    }
     const fresh = this.toolbarButton(header, "New conversation", "square-pen");
     fresh.classList.add("y-ai-new-conversation");
     fresh.disabled = !w.canSwitchConversation || w.library.conversations.length >= MAX_CONVERSATIONS;
@@ -489,11 +507,13 @@ export class YoofloeAiView extends ItemView {
     for (const text of nodes) { const index = text.data.toLocaleLowerCase().indexOf(query); if (index < 0) continue; const after = text.splitText(index), tail = after.splitText(query.length), mark = el.createEl("mark", { text: after.data }); after.replaceWith(mark); void tail; }
   }
   private markdown(el: HTMLElement, text: string, sourcePath = this.work.source?.path ?? ""): void {
-    if (!this.rendering) return;
+    const rendering = this.rendering;
+    if (!rendering) return;
     const result = el.createDiv({ cls: "y-ai-result markdown-rendered" }); result.inert = true;
-    void MarkdownRenderer.render(this.app, safeNoteMarkdown(text), result, sourcePath, this.rendering).then(() => {
+    void MarkdownRenderer.render(this.app, safeNoteMarkdown(text), result, sourcePath, rendering).then(() => {
       if (!result.isConnected) return; result.querySelectorAll<HTMLInputElement>("input").forEach(input => { input.disabled = true; });
-      result.querySelectorAll("table").forEach(table => { const wrap = result.createDiv({ cls: "y-ai-table" }); table.before(wrap); wrap.append(table); }); result.inert = false;
+      fitChatTables(result, rendering);
+      result.inert = false;
       for (const link of Array.from(result.querySelectorAll<HTMLAnchorElement>("a.internal-link"))) {
         link.addEventListener("click", event => { const target = link.dataset.href || link.getAttribute("href"); if (!target) return; event.preventDefault(); event.stopPropagation(); void this.app.workspace.openLinkText(target, sourcePath, event.ctrlKey || event.metaKey); });
       }
@@ -1037,8 +1057,27 @@ export class YoofloeAiView extends ItemView {
     this.contentEl.querySelector<HTMLTextAreaElement>(".y-ai-follow-up-input")?.focus();
   }
   private apiLimit(): string { return this.work.maximum === "none" ? "No request limit" : requestLimitLabel(this.work.maximum); }
+  private refreshEditReview(): void {
+    const bar = this.contentEl.querySelector<HTMLElement>(".y-ai-review-bar");
+    if (!bar) return;
+    const proposal = this.work.pendingEditReview;
+    const id = proposal?.id ?? "";
+    if (bar.dataset.reviewId === id) return;
+    bar.dataset.reviewId = id;
+    bar.empty();
+    bar.hidden = !proposal;
+    if (!proposal) return;
+    const count = proposal.changes.length;
+    bar.createSpan({ text: `${count} proposed change${count === 1 ? "" : "s"}`, attr: { role: "status" } });
+    this.button(bar, "Review changes", () => {
+      if (this.editReviewModal || this.work.pendingEditReview?.id !== id) return;
+      this.editReviewModal = new VaultChangeReviewModal(this.app, this.work, proposal, () => { this.editReviewModal = null; });
+      this.editReviewModal.open();
+    });
+  }
   private refreshComposer(): void {
     const el = this.contentEl, w = this.work;
+    this.refreshEditReview();
     this.composerOptions.refresh();
     const reference = el.querySelector<HTMLButtonElement>(".y-ai-reference-trigger");
     const referenceAction = w.reference ? "preview" : w.canRestoreReference ? "restore" : "none";
@@ -1349,6 +1388,8 @@ export class YoofloeAiView extends ItemView {
     toolbar.classList.toggle("is-search-open", this.searchOpen && !this.settingsExpanded && !this.libraryOpen);
     this.workspaceHeader(toolbar, chatId);
     const jump = this.chatTools(toolbar, messagesId);
+    el.createDiv({ cls: "y-ai-review-bar", attr: { hidden: "" } });
+    this.refreshEditReview();
     const chatPanel = el.createEl("section", { cls: "y-ai-chat-panel", attr: { id: chatId, role: "tabpanel", "aria-labelledby": this.tabId("chat") } });
     chatPanel.hidden = this.settingsExpanded;
     if (this.libraryOpen) this.renderLibrary(chatPanel);
@@ -1391,6 +1432,8 @@ export class YoofloeAiView extends ItemView {
       this.select(scope, "Write target", WRITE_SCOPE_LABELS, w.writeScope, value => { w.writeScope = value; w.preview = ""; this.render(); });
       scope.createEl("p", { text: w.writeScope === "current" ? w.source ? "Only the attached note can change. Choose New documents to create notes." : "No note attached. Attach a note to edit it, or choose New documents to create notes." : w.writeScope === "new" ? "Create notes in the output folder; read and revise this task's new notes. Existing notes stay unchanged." : "Edit notes inside this scope and create new notes in the output folder. Excluded folders remain protected.", cls: "y-ai-hint" });
     }
+    this.settingSwitch(scope, "Confirm changes before editing", w.reviewEdits, !w.settingsLocked, enabled => { void w.setReviewEdits(enabled); });
+    scope.createEl("p", { text: w.mode === "ask" ? "Used when a writing mode is selected." : "Review proposed note and file changes before they are applied.", cls: "y-ai-hint" });
     const folderLabel = scope.createDiv({ cls: "y-ai-field" }); folderLabel.createSpan({ text: "Working / output folder" });
     const folder = this.button(folderLabel, "", () => {
       if (w.settingsLocked || !w.current) return;
@@ -1476,7 +1519,7 @@ export class YoofloeAiView extends ItemView {
     this.renderResponseRecoveryHint(this.settingsExpanded ? scroll : transcriptBody);
     if (w.agent?.pendingTrash.length) {
       const trash = scroll.createDiv({ cls: "y-ai-card" }); trash.createEl("strong", { text: "Review before moving to trash" });
-      for (const item of w.agent.pendingTrash) trash.createEl("p", { text: item.title });
+      for (const item of w.agent.pendingTrash) trash.createEl("p", { text: item.path });
       this.button(trash, `Move ${w.agent.pendingTrash.length} note(s) to Trash`, () => void w.confirmTrash(), w.settingsLocked, "mod-warning");
     }
     if (w.task?.events.length) {

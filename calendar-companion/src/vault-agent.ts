@@ -6,6 +6,7 @@ import { agentTools } from "./agent-protocol";
 import { generatedPath, generatedExtension, readGeneratedFiles, type GeneratedFile } from "./generated-files";
 import { sourceList, withSources, type WebSource } from "./research";
 import { selectionText, type SelectionReference } from "./selection-reference";
+import { VaultReviewInterrupted, type ReviewVaultChanges, type VaultChange } from "./vault-change-review";
 export interface AgentFile { identity: object; path: string; title: string; size: number }
 export interface ReadCoverage { path: string; selection: boolean; read: number; total: number }
 export interface JournalOp { kind: "edit" | "create" | "rename" | "trash" | "folder" | "asset"; path: string; target?: string; backup?: string; beforeHash: string; afterHash: string; previousHash: string; status: "pending" | "done" | "undone" }
@@ -30,9 +31,10 @@ export function validateJournal(value: unknown): asserts value is WorkJournal {
 export interface AgentHost {
   files(folder?: string): AgentFile[]; file?(path: string): AgentFile | undefined; read(file: AgentFile): Promise<string | null>; replace(file: AgentFile, expected: string, text: string): Promise<void>;
   isCurrentNote?(file: AgentFile): boolean;
-  create(path: string, text: string): Promise<AgentFile>; rename(file: AgentFile, path: string): Promise<void>; folder(path: string): Promise<boolean>;
-  properties(file: AgentFile, expected: string, values: Record<string, unknown>): Promise<void>; affected(path: string): string[];
-  trash(file: AgentFile): Promise<void>; backup(path: string, text: string): Promise<string>; readBackup(path: string): Promise<string>;
+  create(path: string, text: string): Promise<AgentFile>; rename(file: AgentFile, path: string, expected?: string, verifyBeforeMove?: () => void): Promise<void>; folder(path: string): Promise<boolean>;
+  missingFolders?(path: string): string[];
+  renderProperties(expected: string, values: Record<string, unknown>): string; affected(path: string): string[];
+  trash(file: AgentFile, expected?: string): Promise<void>; backup(path: string, text: string): Promise<string>; readBackup(path: string): Promise<string>;
   persist(journal: WorkJournal): Promise<void>;
   createAsset?(file: GeneratedFile, path: string): Promise<void>; assetHash?(path: string): Promise<string | null>; trashAsset?(path: string, hash: string): Promise<void>;
 }
@@ -75,7 +77,7 @@ export class VaultAgent {
     }] : []).slice(-24);
   }
   readonly sent: { title: string; path: string; bytes: number }[] = [];
-  readonly pendingTrash: { reference: string; title: string; version: string }[] = [];
+  readonly pendingTrash: { reference: string; title: string; path: string; version: string }[] = [];
   private refs = new Map<string, Ref>();
   private createdNotes = new Map<object, string>();
   private editedNotes = new Set<object>();
@@ -92,7 +94,7 @@ export class VaultAgent {
     const sources = inline ? [] : this.sources.filter(source => !append || !original.includes(source.url));
     return safeNoteMarkdown(withSources(value, sources), images);
   }
-  constructor(readonly host: AgentHost, readonly policy: TaskPolicy, private readonly current: () => boolean) {
+  constructor(readonly host: AgentHost, readonly policy: TaskPolicy, private readonly current: () => boolean, private readonly reviewChanges?: ReviewVaultChanges) {
     const source = policy.sourcePath ? agentFileAt(host, policy.sourcePath) : undefined;
     // Folder and vault access work independently of the conversation's optional attachment.
     if (policy.readScope !== "current" && policy.sourcePath && (!source || !allowedPath(policy, source.path, "read"))) {
@@ -100,6 +102,35 @@ export class VaultAgent {
     } else if (source) this.refs.set("N1", { file: source, allowedRange: policy.readScope === "current" ? policy.selection : undefined });
   }
   private guard() { if (!this.current()) throw Error("This task stopped or the vault changed. No further file action is allowed."); }
+  private async review(changes: VaultChange[]): Promise<void> {
+    this.guard();
+    const decision = await this.reviewChanges?.(changes);
+    this.guard();
+    if (decision !== "approve") throw new VaultReviewInterrupted(decision === "superseded" ? "superseded" : "declined");
+  }
+  private async verifyReviewedNote(ref: Ref, before: string, action: "edit" | "organize"): Promise<void> {
+    this.guard();
+    const text = await this.host.read(ref.file);
+    this.guard();
+    if (text !== before || !this.allowedRef(ref, action)) throw new VaultReviewInterrupted("stale");
+  }
+  private async createFolders(folders: string[]): Promise<string[]> {
+    if (!folders.length) return [];
+    if (folders.some(path => !allowedPath(this.policy, path, "create", true))) throw Error("A parent folder is outside the permitted output folder.");
+    await this.reserveOperations(folders.length);
+    const created = [];
+    for (const path of folders) {
+      this.guard();
+      const op: JournalOp = { kind: "folder", path, beforeHash: "", afterHash: "", previousHash: "", status: "pending" };
+      this.journal.operations.push(op);
+      await this.host.persist(this.journal);
+      this.guard();
+      if (await this.host.folder(path)) { op.status = "done"; created.push(path); }
+      else this.journal.operations.pop();
+      await this.host.persist(this.journal);
+    }
+    return created;
+  }
   private async reserveOperations(count: number): Promise<void> {
     this.guard(); if (count < 1 || count > MAX_JOURNAL_OPERATIONS) throw Error("This action exceeds one recovery segment.");
     if (this.journal.operations.length + count <= MAX_JOURNAL_OPERATIONS) return;
@@ -287,7 +318,12 @@ export class VaultAgent {
           after = before.slice(0, from) + preserveLineBreaks(markdown, before.slice(from, to)) + before.slice(to);
         }
         else throw Error("Read the complete note before replacing it, or replace only the reviewed selection.");
-        plans.push({ ref, before, after, hash: await inputDigest(after) });
+        const kind = change.action === "append" ? "append" : change.action === "replace" ? "replace" : "selection";
+        plans.push({ ref, before, after, kind, hash: await inputDigest(after) } as const);
+      }
+      if (this.reviewChanges) {
+        await this.review(plans.map(({ ref, before, after, kind }) => ({ kind, path: ref.file.path, before, after })));
+        for (const plan of plans) await this.verifyReviewedNote(plan.ref, plan.before, "edit");
       }
       await this.reserveOperations(plans.length); const ops = []; for (const plan of plans) ops.push(await this.prepareEdit(plan.ref.file, plan.before, plan.hash));
       for (const [index, plan] of plans.entries()) {
@@ -308,6 +344,10 @@ export class VaultAgent {
       if (!allowedPath(this.policy, path, "create")) throw Error("Create the note inside the permitted output folder.");
       if (agentFileAt(this.host, path)) throw Error("That filename already exists. Choose another name.");
       const markdown = this.markdown(textField(args.markdown, 4 * 1024 * 1024)); const hash = await inputDigest(markdown);
+      if (this.reviewChanges) {
+        await this.review([{ kind: "create", path, after: markdown }]);
+        if (agentFileAt(this.host, path)) throw new VaultReviewInterrupted("stale");
+      }
       await this.reserveOperations(1);
       const op: JournalOp = { kind: "create", path, beforeHash: "", afterHash: hash, previousHash: "", status: "pending" }; this.journal.operations.push(op); await this.host.persist(this.journal); this.guard();
       const file = await this.host.create(path, markdown); this.createdNotes.set(file.identity, path); op.status = "done"; await this.host.persist(this.journal); const ref = this.reference(file); this.refs.get(ref)!.version = hash;
@@ -318,6 +358,13 @@ export class VaultAgent {
       if (!file || !this.host.createAsset || !this.host.assetHash) throw Error("Choose a generated-file reference returned by this task.");
       if (generatedExtension(path) !== file.extension || !allowedPath(this.policy, path, "create", true)) throw Error("Save this file with its original extension inside the permitted output folder.");
       if (await this.host.assetHash(path) !== null) throw Error("The destination already exists. Choose a new name.");
+      const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+      const folders = parent ? this.host.missingFolders?.(parent) ?? [] : [];
+      if (this.reviewChanges) {
+        await this.review([...folders.map(path => ({ kind: "folder", path } as const)), { kind: "asset", path, name: file.name, bytes: file.bytes }]);
+        if (await this.host.assetHash(path) !== null) throw new VaultReviewInterrupted("stale");
+      }
+      await this.createFolders(folders);
       await this.reserveOperations(1); const op: JournalOp = { kind: "asset", path, beforeHash: "", afterHash: file.sha256, previousHash: "", status: "pending" };
       this.journal.operations.push(op); await this.host.persist(this.journal); this.guard(); await this.host.createAsset(file, path); this.guard();
       if (await this.host.assetHash(path) !== file.sha256) throw Error("The generated attachment could not be verified.");
@@ -331,7 +378,18 @@ export class VaultAgent {
       if (!ref.version || args.version !== ref.version || await inputDigest(before) !== ref.version) throw Error("Read the current note version first.");
       const values: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
       for (const item of list(args.properties, 32)) { closedObject(item, ["key", "value"]); const key = textField(item.key, 80); if (!key || ["__proto__", "constructor", "prototype"].includes(key)) throw Error("Invalid property name."); values[key] = JSON.parse(textField(item.value, 8192)) as unknown; }
-      await this.reserveOperations(1); const op = await this.prepareEdit(ref.file, before, ""); await this.host.properties(ref.file, before, values); const after = await this.read(ref); this.editedNotes.add(ref.file.identity); op.afterHash = await inputDigest(after); op.status = "done"; ref.version = op.afterHash; ref.complete = false; await this.host.persist(this.journal);
+      const after = this.host.renderProperties(before, values);
+      const hash = await inputDigest(after);
+      if (this.reviewChanges) {
+        await this.review([{ kind: "properties", path: ref.file.path, before, after }]);
+        await this.verifyReviewedNote(ref, before, "edit");
+      }
+      await this.reserveOperations(1);
+      const op = await this.prepareEdit(ref.file, before, hash);
+      await this.host.replace(ref.file, before, after);
+      this.editedNotes.add(ref.file.identity);
+      op.status = "done"; ref.version = hash; ref.complete = false;
+      await this.host.persist(this.journal);
       return { status: "updated", reference: this.reference(ref.file), version: ref.version };
     }
     if (name === "rename_note") {
@@ -345,30 +403,91 @@ export class VaultAgent {
       if (this.policy.mode === "edit" && !sameFolder) throw Error("Write and edit can rename this document in its current folder. Choose an organizing mode explicitly to move it to another folder.");
       if (!ref.version || args.version !== ref.version || await inputDigest(before) !== ref.version) throw Error("Read the current note version first.");
       // Recovery copies intentionally retain the paths and links from the time they were saved.
-      const affected = this.host.affected(ref.file.path).filter(item => item !== ref.file.path && !RECOVERY_BACKUP_PATH.test(item));
       const permittedBacklink = (path: string, action: "read" | "edit") => { const file = agentFileAt(this.host, path); return !!file && this.allowedRef({ file }, action); };
-      if (affected.some(item => !permittedBacklink(item, "edit"))) throw Error("A linked note is outside the allowed edit scope. Include it in the scope before renaming.");
+      const checkBacklinks = () => {
+        const affected = this.host.affected(ref.file.path).filter(item => item !== ref.file.path && !RECOVERY_BACKUP_PATH.test(item));
+        if (affected.some(item => !permittedBacklink(item, "edit"))) throw Error("A linked note is outside the allowed edit scope. Include it in the scope before renaming.");
+        return affected;
+      };
+      let affected = checkBacklinks();
+      const confirmBacklinkScope = () => {
+        try { affected = checkBacklinks(); } catch { throw new VaultReviewInterrupted("stale"); }
+      };
+      if (this.reviewChanges) {
+        await this.review([{ kind: "rename", path: ref.file.path, target: path }]);
+        await this.verifyReviewedNote(ref, before, sourceAction);
+        if (agentFileAt(this.host, path)) throw new VaultReviewInterrupted("stale");
+        confirmBacklinkScope();
+      }
       await this.reserveOperations(1);
       const oldPath = ref.file.path, op: JournalOp = { kind: "rename", path: oldPath, target: path, beforeHash: ref.version, afterHash: ref.version, previousHash: ref.version, status: "pending" };
-      this.journal.operations.push(op); await this.host.persist(this.journal); this.guard(); await this.host.rename(ref.file, path); op.status = "done";
+      this.journal.operations.push(op);
+      await this.host.persist(this.journal);
+      this.guard();
+      try { await this.host.rename(ref.file, path, before, this.reviewChanges ? confirmBacklinkScope : undefined); }
+      catch (error) {
+        if (error instanceof VaultReviewInterrupted && error.reason === "stale") {
+          this.journal.operations.pop();
+          await this.host.persist(this.journal);
+        }
+        throw error;
+      }
+      op.status = "done";
       if (this.createdNotes.get(ref.file.identity) === oldPath) this.createdNotes.set(ref.file.identity, path);
       if (this.policy.sourcePath === oldPath) this.policy.sourcePath = path;
       ref.version = await inputDigest(await this.read(ref)); await this.host.persist(this.journal); return { status: "renamed", reference: this.reference(ref.file), path, version: ref.version, links_to_review: affected.filter(item => permittedBacklink(item, "read")), meaning: "The filename and document/tab title changed. Body headings are separate. Links are not changed automatically; review only permitted backlink notes." };
     }
     if (name === "create_folder") {
       closedObject(args, ["path"]); const path = vaultPath(textField(args.path), true); if (!allowedPath(this.policy, path, "create", true)) throw Error("The folder is outside the permitted output folder.");
-      await this.reserveOperations(1); const created = await this.host.folder(path); if (created) { this.journal.operations.push({ kind: "folder", path, beforeHash: "", afterHash: "", previousHash: "", status: "done" }); await this.host.persist(this.journal); } return { status: created ? "created" : "existing", path };
+      const folders = this.host.missingFolders?.(path) ?? [path];
+      if (this.reviewChanges && folders.length) await this.review(folders.map(path => ({ kind: "folder", path })));
+      const created = await this.createFolders(folders);
+      return { status: created.includes(path) ? "created" : "existing", path };
     }
     if (name === "propose_trash") {
       closedObject(args, ["references"]);
-      for (const value of list(args.references)) { const ref = this.ref(value), before = await this.read(ref); if (!this.allowedRef(ref, "organize") || ref.allowedRange) throw Error("This note cannot be proposed for Trash in the current scope."); this.pendingTrash.push({ reference: textField(value), title: ref.file.title, version: await inputDigest(before) }); }
+      const proposals = new Map(this.pendingTrash.map(item => [item.path, item]));
+      for (const value of list(args.references)) {
+        const ref = this.ref(value), before = await this.read(ref);
+        if (!this.allowedRef(ref, "organize") || ref.allowedRange) throw Error("This note cannot be proposed for Trash in the current scope.");
+        proposals.set(ref.file.path, { reference: textField(value), title: ref.file.title, path: ref.file.path, version: await inputDigest(before) });
+      }
+      this.guard();
+      this.pendingTrash.splice(0, this.pendingTrash.length, ...proposals.values());
       return { status: "awaiting_user_choice", notes: this.pendingTrash.map(item => ({ reference: item.reference, title: item.title })) };
     }
     throw Error("Unknown workspace tool.");
   }
   async confirmTrash(): Promise<void> {
     this.guard();
-    while (this.pendingTrash.length) { await this.reserveOperations(1); const item = this.pendingTrash[0], ref = this.ref(item.reference), before = await this.read(ref); if (await inputDigest(before) !== item.version) throw Error("A proposed note changed. Review it again before moving it to Trash."); const backup = await this.host.backup(ref.file.path, before); const op: JournalOp = { kind: "trash", path: ref.file.path, backup, beforeHash: item.version, afterHash: "", previousHash: item.version, status: "pending" }; this.journal.operations.push(op); await this.host.persist(this.journal); this.guard(); await this.host.trash(ref.file); op.status = "done"; this.pendingTrash.shift(); await this.host.persist(this.journal); }
+    while (this.pendingTrash.length) {
+      const item = this.pendingTrash[0];
+      const ref = this.ref(item.reference);
+      const before = await this.host.read(ref.file);
+      this.guard();
+      if (before === null || ref.file.path !== item.path || !this.allowedRef(ref, "read") || !this.allowedRef(ref, "organize") || ref.allowedRange || await inputDigest(before) !== item.version) {
+        this.pendingTrash.shift();
+        throw Error("A note changed. Its Trash proposal was removed. Ask for a new proposal to review it again.");
+      }
+      await this.reserveOperations(1);
+      const backup = await this.host.backup(item.path, before);
+      const op: JournalOp = { kind: "trash", path: item.path, backup, beforeHash: item.version, afterHash: "", previousHash: item.version, status: "pending" };
+      this.journal.operations.push(op);
+      await this.host.persist(this.journal);
+      this.guard();
+      try { await this.host.trash(ref.file, before); }
+      catch (error) {
+        if (error instanceof VaultReviewInterrupted && error.reason === "stale") {
+          this.pendingTrash.shift();
+          this.journal.operations.pop();
+          await this.host.persist(this.journal);
+        }
+        throw error;
+      }
+      op.status = "done";
+      this.pendingTrash.shift();
+      await this.host.persist(this.journal);
+    }
   }
   async undo(journal: WorkJournal = this.journal): Promise<{ restored: number; kept: number }> {
     this.guard(); validateJournal(journal); let restored = 0, kept = 0;
