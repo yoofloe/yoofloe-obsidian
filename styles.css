@@ -180,7 +180,18 @@
 .yoofloe-ai .y-ai-result p { margin-block:0.45em; }
 .yoofloe-ai .y-ai-result pre, .yoofloe-ai .y-ai-details pre { white-space:pre-wrap; word-break:break-word; max-height:28rem; overflow:auto; font-size:var(--font-smaller); }
 .yoofloe-ai .y-ai-table, .yoofloe-ai .mermaid, .yoofloe-ai .math-block { max-width:100%; overflow:auto; overscroll-behavior:contain auto; }
-.yoofloe-ai .y-ai-table table { width:max-content; min-width:100%; max-width:none; }
+.yoofloe-ai .y-ai-result .y-ai-table > table { display:table; table-layout:fixed; width:100%; min-width:0; max-width:100%; }
+.yoofloe-ai .y-ai-result .y-ai-table :is(th,td) { min-width:0; max-width:none; vertical-align:top; }
+.yoofloe-ai .y-ai-result .y-ai-table :is(th,td,a,code) { white-space:normal; overflow-wrap:anywhere; }
+.yoofloe-ai .y-ai-result .y-ai-table :not(pre) > code { padding-inline:0; }
+.yoofloe-ai .y-ai-result .y-ai-table pre code { white-space:inherit; }
+.yoofloe-ai .y-ai-result .y-ai-table .y-ai-cell-label { display:none; }
+.yoofloe-ai .y-ai-result .y-ai-table.is-stacked { position:relative; }
+.yoofloe-ai .y-ai-result .y-ai-table.is-stacked :is(table,tbody,tr,td) { display:block; }
+.yoofloe-ai .y-ai-result .y-ai-table.is-stacked thead { position:absolute; width:1px; height:1px; overflow:hidden; opacity:0; }
+.yoofloe-ai .y-ai-result .y-ai-table.is-stacked tbody tr { padding:4px 0; margin:6px 0; border:1px solid var(--background-modifier-border); border-radius:8px; }
+.yoofloe-ai .y-ai-result .y-ai-table.is-stacked td { width:auto; padding:4px 8px; border:0; }
+.yoofloe-ai .y-ai-result .y-ai-table.is-stacked .y-ai-cell-label { display:block; color:var(--text-muted); font-size:var(--font-ui-smaller); font-weight:var(--font-semibold); user-select:none; }
 .yoofloe-ai svg { max-width:100%; height:auto; }
 .yoofloe-ai mark { background:var(--text-highlight-bg); color:inherit; border-radius:2px; }
 .yoofloe-ai .y-ai-generated { display:flex; flex-wrap:wrap; align-items:center; gap:8px; border:1px solid var(--background-modifier-border); border-radius:8px; padding:8px; margin-top:10px; }
@@ -195,6 +206,17 @@
 .yoofloe-ai .y-ai-response-recovery-hint button { min-height:32px; padding:4px 8px; font-size:var(--font-ui-smaller); }
 .yoofloe-ai .y-ai-result-actions { display:flex; justify-content:flex-end; margin-top:8px; }
 .yoofloe-ai .y-ai-result-actions button { border:0; box-shadow:none; background:transparent; font-size:var(--font-ui-smaller); color:var(--text-muted); }
+.yoofloe-ai button.y-ai-access-warning { color:var(--color-orange); }
+.yoofloe-ai .y-ai-access-warning svg { width:14px; height:14px; }
+.yoofloe-ai .y-ai-review-bar { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; padding:4px 8px; border-bottom:1px solid var(--background-modifier-border); }
+.yoofloe-ai .y-ai-review-bar[hidden] { display:none; }
+.yoofloe-ai .y-ai-review-bar span { flex:1; min-width:0; font-size:var(--font-ui-small); color:var(--text-muted); }
+.y-ai-change-review .y-ai-review-item { margin-block:8px; overflow-wrap:anywhere; }
+.y-ai-change-review .y-ai-review-item summary { cursor:pointer; font-weight:var(--font-semibold); }
+.y-ai-change-review .y-ai-review-body { max-height:48vh; overflow:auto; }
+.y-ai-change-review .y-ai-review-body pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:8px; margin:4px 0 10px; background:var(--background-secondary); }
+.y-ai-change-review .y-ai-review-body h4 { margin:6px 0 0; font-size:var(--font-ui-small); }
+.y-ai-change-review .y-ai-review-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-block-start:12px; }
 .yoofloe-ai .y-ai-dock { display:flex; flex-direction:column; gap:3px; flex-shrink:0; min-width:0; margin:0 10px 10px; padding:6px 8px 4px; border:1px solid var(--background-modifier-border); border-radius:14px; background:var(--background-primary); box-shadow:0 2px 6px rgba(0,0,0,0.03); container:y-ai-composer / inline-size; }
 .yoofloe-ai .y-ai-compose { --y-ai-reference-slot:28px; position:relative; min-height:0; min-width:0; }
 .yoofloe-ai .y-ai-compose textarea { display:block; box-sizing:border-box; width:calc(100% - var(--y-ai-reference-slot)); min-width:0; resize:none; height:auto; min-height:0; overflow-y:hidden; padding:4px 2px; border:0; background:transparent; box-shadow:none; font:inherit; line-height:1.45; }

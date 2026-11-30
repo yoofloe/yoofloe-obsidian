@@ -1,5 +1,6 @@
 import { AgentTask, AGENT_INSTRUCTION, type AgentExecutor, type CalendarDraftTool, type SteerStatus } from "./agent-task";
 import { agentFileAt, VaultAgent, type AgentHost, type WorkJournal } from "./vault-agent";
+import type { ReviewDecision, VaultChange, VaultChangeReview } from "./vault-change-review";
 import { observeHttp } from "./diagnostic-network";
 import { diagnoseLocal, type DiagnosticRun, type Diagnostics } from "./diagnostics";
 import { allowedPath, validTaskPath, containsCredential, safeOutbound, vaultPath, type TaskPolicy, type WorkMode, type WorkScope, type WriteScope } from "./agent-policy";
@@ -106,6 +107,9 @@ export class AiWorkspace {
   mode: WorkMode = "edit";
   readScope: WorkScope = "current";
   writeScope: WriteScope = "current";
+  reviewEdits = false;
+  savingReviewEdits = false;
+  private editReview: { proposal: VaultChangeReview; current: () => boolean; resolve(decision: ReviewDecision): void } | null = null;
   outputFolder = "";
   excluded = "";
   maximum: RequestLimit = "none";
@@ -224,7 +228,48 @@ export class AiWorkspace {
   get canStop() { return this.busy && this.running && !this.stopRequested; }
   get stopping() { return this.busy && this.stopRequested; }
   get canContinue() { return this.current && !!this.task?.canResume && !!this.agent; }
-  get settingsLocked() { return this.switchingConversation || !this.ready || this.restoreFailed || this.busy || this.canContinue || this.addingAttachments || this.calendarChanges.busy || this.workspaceCalendar?.busy === true || this.chronoHud?.busy === true || this.workspaceCalendarChanges.busy; }
+  get settingsLocked() { return this.switchingConversation || !this.ready || this.restoreFailed || this.busy || this.canContinue || this.addingAttachments || this.savingReviewEdits || this.calendarChanges.busy || this.workspaceCalendar?.busy === true || this.chronoHud?.busy === true || this.workspaceCalendarChanges.busy; }
+  get pendingEditReview(): VaultChangeReview | null { return this.editReview?.proposal ?? null; }
+  get wideWriteAccess(): boolean {
+    return this.mode !== "ask" && (this.mode === "all" || this.writeScope === "vault" || this.writeScope === "folder" && !this.outputFolder.trim());
+  }
+  async setReviewEdits(enabled: boolean): Promise<void> {
+    if (this.settingsLocked || this.reviewEdits === enabled) return;
+    const previous = this.reviewEdits;
+    this.reviewEdits = enabled;
+    this.savingReviewEdits = true;
+    this.preview = "";
+    this.changed();
+    try { await this.persist(); }
+    catch { this.reviewEdits = previous; this.message = "The edit confirmation setting could not be saved."; }
+    finally { this.savingReviewEdits = false; this.changed(); }
+  }
+  private async requestEditReview(changes: readonly VaultChange[], task: AgentTask, current: () => boolean): Promise<ReviewDecision> {
+    if (!current() || this.task !== task || this.editReview) return "skip";
+    if (task.hasPendingSteer) return "superseded";
+    const proposal = { id: crypto.randomUUID(), changes };
+    const decision = new Promise<ReviewDecision>(resolve => { this.editReview = { proposal, current, resolve }; });
+    task.diagnostics?.event("approval", "waiting", { count: changes.length, requestNumber: task.requests });
+    const result = await task.waitForVaultReview(decision);
+    task.diagnostics?.event("approval", result === "approve" ? "ok" : "skipped", {
+      count: changes.length, requestNumber: task.requests, reason: result === "superseded" ? "superseded" : "user_action",
+    });
+    return result;
+  }
+  decideEditReview(id: string, decision: "approve" | "skip"): boolean {
+    const review = this.editReview;
+    if (!review || review.proposal.id !== id || !review.current() || this.options.appVisible?.() === false) return false;
+    if (decision === "approve" && this.followUpSaving) return false;
+    this.resolveEditReview(decision);
+    return true;
+  }
+  private resolveEditReview(decision: ReviewDecision): void {
+    const review = this.editReview;
+    if (!review) return;
+    this.editReview = null;
+    review.resolve(decision);
+    this.changed("progress");
+  }
   get autoScrollChatChecked(): boolean { return this.pendingAutoScrollChat ?? this.autoScrollChat; }
   get canChangeAutoScrollChat(): boolean { return this.current && this.ready && !this.restoreFailed && this.pendingAutoScrollChat === null; }
   get supportsResponseRecovery(): boolean { return !!this.options.androidRecovery; }
@@ -301,6 +346,7 @@ export class AiWorkspace {
         if (typeof saved.customOnlineMaximum === "string") { this.customOnlineMaximum = saved.customOnlineMaximum.slice(0, 32); const count = customRequestLimit(this.customOnlineMaximum); if (count !== null) this.onlineMaximum = count; }
         if (typeof saved.readScope === "string" && ["current", "folder", "vault"].includes(saved.readScope)) this.readScope = saved.readScope as WorkScope;
         if (typeof saved.writeScope === "string" && ["current", "new", "folder", "vault"].includes(saved.writeScope)) this.writeScope = saved.writeScope as WriteScope;
+        this.reviewEdits = saved.reviewEdits === true;
         if (typeof saved.excluded === "string") this.excluded = saved.excluded.slice(0, 4000);
         try { if (saved.maximum !== undefined) this.maximum = requestLimit(saved.maximum); } catch { this.maximum = 1; this.message = "The saved request limit was invalid and was reset to 1. Choose your preferred limit before sending."; }
         if (typeof saved.customMaximum === "string") { this.customMaximum = saved.customMaximum.slice(0, 32); const count = customRequestLimit(this.customMaximum); if (count !== null) this.maximum = count; }
@@ -1253,7 +1299,8 @@ export class AiWorkspace {
       request: pastedTextIsRequest ? "Follow my message supplied as pasted text, within the current task permissions. Other files and notes are source material." : request.trim(),
       current_note: note,
       ...(selectedReference ? { selected_reference: selectedReference, reference_instruction: "The selection is reference material. Access permissions determine where you may read and make requested changes, including other passages or notes. Read their current versions before editing." } : {}),
-      permissions: { data: this.readScope, changes: this.mode === "ask" ? "none" : this.writeScope, output_folder: this.outputFolder, mode: this.mode },
+      permissions: { data: this.readScope, changes: this.mode === "ask" ? "none" : this.writeScope, output_folder: this.outputFolder, mode: this.mode,
+        ...(this.reviewEdits && this.mode !== "ask" ? { edit_review: "Local approval is required for proposed changes. Group related edits in one apply_changes call when possible." } : {}) },
       ...(this.delivery ? { calendar: JSON.parse(buildQuestionInput(this.delivery, this.calendarQuestion || request, workspaceLookup ? "L" : "C")) as unknown } : {}),
       ...(workspaceLookup ? { calendar_workspace: this.workspaceCalendarContext(workspaceLookup) } : {}),
       ...(chronoHudContext ? { chronohud: chronoHudContext } : {}),
@@ -1376,7 +1423,8 @@ export class AiWorkspace {
     const policy = this.policy();
     const signature = JSON.stringify([policy, this.sourceMode, this.model, this.maximum, this.onlineMaximum,
       this.delivery?.requestId ?? null, this.delivery ? this.calendarQuestion : "", ...(this.workspaceCalendar?.excerptsEnabled ? [this.workspaceCalendar.selectionIdentity()] : []),
-      ...(this.chronoHud?.excerptsEnabled ? [["chronohud", this.chronoHud.selectionIdentity()]] : [])]);
+      ...(this.chronoHud?.excerptsEnabled ? [["chronohud", this.chronoHud.selectionIdentity()]] : []),
+      ...(this.reviewEdits && policy.mode !== "ask" ? [["review_edits", true]] : [])]);
     return { signature, target: policy.sourcePath, read: policy.readScope, write: policy.mode === "ask" ? "none" : policy.writeScope };
   }
   private matchesAccess(entry: FollowUp, access: FollowUpAccess): boolean {
@@ -1525,7 +1573,10 @@ export class AiWorkspace {
     } finally { this.followUpSaving = false; this.changed(); }
   }
   private deliverSteer(entry: FollowUp, task: AgentTask | null): void {
-    if (this.canSteer && task === this.task && task?.addSteer(entry)) return;
+    if (this.canSteer && task === this.task && task?.addSteer(entry)) {
+      this.resolveEditReview("superseded");
+      return;
+    }
     this.updateSteer(entry, "review");
     this.queueMessage = "The task ended before the steer could be sent. Review the message to send it again.";
   }
@@ -1587,7 +1638,7 @@ export class AiWorkspace {
     const reference = selectedReference && !calendarDraft ? { ...selectedReference } : null;
     const deferNoteRead = queued ? queued.context?.deferNoteRead === true : this.deferNoteRead;
     const pastedTextIsRequest = !request.trim() && attachments.some(file => file.pastedText);
-    if (!this.current || this.switchingConversation || this.busy || this.modelSaving || this.addingAttachments || this.calendarChanges.busy || !request.trim() && !pastedTextIsRequest) return false;
+    if (!this.current || this.switchingConversation || this.busy || this.modelSaving || this.addingAttachments || this.savingReviewEdits || this.calendarChanges.busy || !request.trim() && !pastedTextIsRequest) return false;
     const diagnostic = this.diagnostics?.start("assistant", this.library.active, {
       action: queued ? "dequeued" : "send", operationId: queued?.id, model: this.model.model, effort: this.model.effort ?? "default",
       readScope: this.readScope, writeScope: this.writeScope, requestLimit: this.maximum, count: attachments.length,
@@ -1615,7 +1666,8 @@ export class AiWorkspace {
     try {
       this.rememberLast();
       const access = this.followUpAccess();
-      const agent = new VaultAgent(this.journalHost(current, diagnostic), this.policy(), current);
+      const agent = new VaultAgent(this.journalHost(current, diagnostic), this.policy(), current,
+        this.reviewEdits && !calendarDraft ? changes => task ? this.requestEditReview(changes, task, current) : Promise.resolve("skip") : undefined);
       const workspaceLookup = workspaceDraft ? this.workspaceDraftDelivery() : null;
       const workspaceIdentity = workspaceDraft ? this.workspaceCalendar?.selectionIdentity() : null;
       const tool = workspaceLookup ? workspaceDraftTool(workspaceLookup) : null;
@@ -1947,6 +1999,7 @@ export class AiWorkspace {
     if (!this.canStop) return;
     this.activeDiagnostics?.event("stop", "started", { reason: "user_action" });
     this.stopRequested = true; this.runEpoch++;
+    this.resolveEditReview("skip");
     this.holdQueue("Resume the queue when you are ready.");
     if (this.task?.busy || this.task?.state === "paused") this.task.stop(true);
     this.message = "Stopping. Completed work is kept. An already-sent request may still finish and incur charges; no further request or file action will start."; this.changed();
@@ -2118,7 +2171,7 @@ export class AiWorkspace {
   async persist(deleteId?: string, autoScrollPreference?: boolean): Promise<void> {
     if (!this.ready) await this.initialize();
     if (this.restoreFailed) throw Error("Saved work could not be read. The original work record was preserved.");
-    const value = { ...this.conversationState(), mode: this.mode, readScope: this.readScope, writeScope: this.writeScope,
+    const value = { ...this.conversationState(), mode: this.mode, readScope: this.readScope, writeScope: this.writeScope, reviewEdits: this.reviewEdits,
       excluded: this.excluded, maximum: this.maximum, sourceMode: this.sourceMode, onlineMaximum: this.onlineMaximum,
       followUpDefault: this.followUpDefault, autoCompact: this.autoCompact, conversationLibrary: this.library,
       ...(this.customOnlineMaximum !== null ? { customOnlineMaximum: this.customOnlineMaximum } : {}),
@@ -2142,5 +2195,5 @@ export class AiWorkspace {
     this.saveQueue = next.catch(() => {});
     return next;
   }
-  dispose(): void { this.alive = false; this.task?.dispose(); this.listeners.clear(); void this.calendar?.dispose(); this.calendarChanges.dispose(); this.workspaceCalendar?.dispose(); this.chronoHud?.dispose(); this.workspaceCalendarChanges.dispose(); void this.diagnostics?.dispose(); }
+  dispose(): void { this.alive = false; this.resolveEditReview("skip"); this.task?.dispose(); this.listeners.clear(); void this.calendar?.dispose(); this.calendarChanges.dispose(); this.workspaceCalendar?.dispose(); this.chronoHud?.dispose(); this.workspaceCalendarChanges.dispose(); void this.diagnostics?.dispose(); }
 }

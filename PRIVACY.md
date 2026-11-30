@@ -120,6 +120,7 @@ organization, within the read and change scopes you choose. It does not silently
 Credential-pattern detection blocks recognized keys in outgoing material but cannot identify every secret or personal detail.
 Write/edit modes can make real changes in their selected scope, including several files. Version checks,
 original backups, task records and conflict-aware recovery reduce mistakes; they cannot guarantee perfect model behavior.
+**Confirm changes before editing** shows AI-proposed vault changes locally before applying them. Open proposals and approvals last for the active task.
 Obsidian Trash requires your separate choice. The Calendar app reviews, applies and undoes approved changes
 and keeps the result locally. Its capabilities determine the available Schedule, Study, Project and Notes actions.
 The workspace lookup has separate approvals for archive, Trash, financial records and attachment metadata. Sending

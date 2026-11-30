@@ -148,6 +148,10 @@ Read [OpenAI pricing](https://developers.openai.com/api/docs/pricing) before cho
   Charts must use supplied or verified retrieved data; the model is instructed not to invent measurements.
 
 The model requests typed tools; local code checks permissions, paths, note versions and recovery before performing them.
+Turn on **Settings → Access → Confirm changes before editing** to review AI-proposed vault changes on this device.
+The review shows the file paths and proposed text, property, or path changes. Approve to apply that proposal, or skip it to stop the task and keep earlier work.
+A changed note needs a fresh proposal. **All actions** and broad write targets show a small warning in the toolbar that opens **Access**.
+Chat tables fit the panel and wrap long cells. When there is too little room for the columns, each row shows its values with their column labels.
 Expanded mode adds OpenAI-hosted web search, Python analysis and image generation when needed. The analysis
 container has network disabled. No code is executed on the user's computer or phone. Hidden/configuration files are
 blocked. Calendar proposals go through a separate review in the Android app. Active HTML, remote embeds, executable plugin blocks and unsafe Mermaid features

@@ -10,7 +10,7 @@ function fixture(initial = { 'Notes/Plan.md': '# Plan\nOriginal', 'Notes/Other.m
     replace: async (f, expected, text) => { assert.equal(files.get(f.path).text, expected); trace.push('write'); files.get(f.path).text = text; },
     create: async (path, text) => { if (files.has(path)) throw Error('Exists'); const f = { identity: {}, path, title: path.slice(0, -3), size: text.length, text }; files.set(path, f); return f; },
     rename: async (f, path) => { if (files.has(path)) throw Error('Exists'); const item = files.get(f.path); files.delete(f.path); item.path = path; f.path = path; files.set(path, item); },
-    folder: async () => true, properties: async (f, expected, values) => { assert.equal(f.text, expected); f.text = '---\n' + JSON.stringify(values) + '\n---\n' + f.text; },
+    folder: async () => true, renderProperties: (expected, values) => '---\n' + JSON.stringify(values) + '\n---\n' + expected,
     affected: () => [], trash: async f => { files.delete(f.path); },
     backup: async (path, text) => { trace.push('backup'); const p = `Yoofloe AI/Backups/${crypto.randomUUID()}.md`; backups.set(p, text); return p; },
     readBackup: async p => backups.get(p), persist: async j => { records.push(structuredClone(j)); trace.push('journal'); },
@@ -19,6 +19,111 @@ function fixture(initial = { 'Notes/Plan.md': '# Plan\nOriginal', 'Notes/Other.m
   const agent = new VaultAgent(host, policy, () => true);
   return { agent, host, files, backups, records, trace, policy };
 }
+test('a change to the second note during review blocks the entire approved batch', async () => {
+  const f = fixture();
+  const names = ['Notes/Plan.md', 'Notes/Other.md'];
+  let confirm, show;
+  const pending = new Promise(resolve => { show = resolve; });
+  const work = new VaultAgent(f.host, f.policy, () => true, changes => {
+    show(changes);
+    return new Promise(resolve => { confirm = resolve; });
+  });
+  const list = await work.execute('search_notes', { query: 'Plan Other', limit: 10, offset: 0 });
+  const read = await work.execute('read_notes', { notes: list.notes.map(note => ({ reference: note.reference, from_line: 1, through_line: 0 })) });
+  const writing = work.execute('apply_changes', { changes: read.notes.map(note => ({ reference: note.reference, version: note.version, action: 'append', markdown: 'Review addition' })) });
+  const changes = await pending;
+  assert.deepEqual(changes.map(change => change.path).sort(), names.sort());
+  assert(changes.every(change => change.kind === 'append' && change.after.includes('Review addition')));
+  assert.equal(f.trace.length, 0);
+  f.files.get('Notes/Other.md').text = 'Newer external edit';
+  confirm('approve');
+  await assert.rejects(writing, /out of date/);
+  assert.equal(f.files.get('Notes/Plan.md').text, '# Plan\nOriginal');
+  assert.equal(f.files.get('Notes/Other.md').text, 'Newer external edit');
+  assert.equal(f.trace.length, 0);
+});
+
+test('property changes, moves, folders and generated assets wait before any write', async () => {
+  const f = fixture(), approvals = [];
+  const data = { id: crypto.randomUUID(), name: 'Image.png', mime: 'image/png', extension: 'png', bytes: 20, sha256: 'a'.repeat(64) };
+  let assetHash = null;
+  f.host.assetHash = async () => assetHash;
+  f.host.createAsset = async () => { assetHash = data.sha256; };
+  const a = new VaultAgent(f.host, f.policy, () => true, async proposals => { approvals.push(proposals[0]); return 'approve'; });
+  const initial = await a.initialContext();
+  await a.execute('update_properties', { reference: 'N1', version: initial.version, properties: [{ key: 'status', value: '"reviewed"' }] });
+  const path = 'Notes/Plan.md';
+  assert.equal(approvals[0].before, '# Plan\nOriginal');
+  assert.equal(approvals[0].after, f.files.get(path).text);
+  const updated = await a.execute('read_notes', { notes: [{ reference: 'N1', from_line: 1, through_line: 0 }] });
+  await a.execute('rename_note', { reference: 'N1', version: updated.notes[0].version, path: 'Notes/Renamed.md' });
+  assert.deepEqual(approvals[1], { kind: 'rename', path, target: 'Notes/Renamed.md' });
+  await a.execute('create_folder', { path: 'Notes/New' });
+  assert.deepEqual(approvals[2], { kind: 'folder', path: 'Notes/New' });
+  a.research([], [data]);
+  await a.execute('save_generated_file', { reference: data.id, path: 'Notes/New/Image.png' });
+  assert.deepEqual(approvals[3], { kind: 'asset', path: 'Notes/New/Image.png', name: data.name, bytes: data.bytes });
+  await a.execute('propose_trash', { references: ['N1'] });
+  assert(f.files.has('Notes/Renamed.md'));
+  assert.equal(a.pendingTrash[0].path, 'Notes/Renamed.md');
+  await a.confirmTrash();
+  assert(!f.files.has('Notes/Renamed.md'));
+  assert.equal(approvals.length, 4);
+});
+
+test('a backlink outside the permitted scope invalidates a pending rename', async () => {
+  const f = fixture(), plans = [];
+  let release, pending;
+  const ready = new Promise(resolve => { pending = resolve; });
+  const agent = new VaultAgent(f.host, f.policy, () => true, changes => {
+    plans.push(...changes); pending(); return new Promise(resolve => { release = resolve; });
+  });
+  const note = await agent.initialContext();
+  const move = agent.execute('rename_note', { reference: 'N1', version: note.version, path: 'Notes/New.md' });
+  await ready;
+  assert.equal(plans[0].target, 'Notes/New.md');
+  f.host.affected = () => ['Outside/Linked.md'];
+  release('approve');
+  await assert.rejects(move, /out of date/);
+  assert(f.files.has('Notes/Plan.md'));
+  assert(!f.files.has('Notes/New.md'));
+  assert.equal(f.records.length, 0);
+});
+
+test('rename rechecks backlink scope after the final host read', async () => {
+  const f = fixture();
+  f.host.rename = async (_file, _path, before, verifyBeforeMove) => {
+    assert.equal(before, f.files.get('Notes/Plan.md').text);
+    f.host.affected = () => ['Outside/Link.md'];
+    verifyBeforeMove();
+    assert.fail('Rename should not start');
+  };
+  const agent = new VaultAgent(f.host, f.policy, () => true, async () => 'approve');
+  const source = await agent.initialContext();
+  await assert.rejects(agent.execute('rename_note', { reference: 'N1', version: source.version, path: 'Notes/Renamed.md' }), /out of date/);
+  assert(f.files.has('Notes/Plan.md'));
+  assert.deepEqual(f.records.map(record => record.operations.length), [1, 0]);
+});
+
+test('parents shown with a new folder are journaled before each directory is created', async () => {
+  const f = fixture(), completed = [], reviewed = [];
+  f.host.missingFolders = () => ['Notes/One', 'Notes/One/Two'];
+  f.host.folder = async path => {
+    assert.equal(f.records.at(-1).operations.at(-1).path, path);
+    assert.equal(f.records.at(-1).operations.at(-1).status, 'pending');
+    completed.push(path);
+    return true;
+  };
+  const agent = new VaultAgent(f.host, f.policy, () => true, async changes => {
+    assert.equal(f.records.length, 0);
+    reviewed.push(...changes.map(change => change.path));
+    return 'approve';
+  });
+  await agent.execute('create_folder', { path: 'Notes/One/Two' });
+  assert.deepEqual(completed, reviewed);
+  assert.deepEqual(agent.operations.map(op => [op.path, op.status]), reviewed.map(path => [path, 'done']));
+});
+
 test('web source lists do not break an inline selection and remain attached to whole-note writes',async()=>{
  const f=fixture({'Notes/Plan.md':'Left old right'});f.policy.readScope='current';f.policy.writeScope='current';f.policy.selection={from:5,to:8};
  const a=new VaultAgent(f.host,f.policy,()=>true),source=await a.initialContext();a.research([{url:'https://example.org/source',title:'Source'}],[]);

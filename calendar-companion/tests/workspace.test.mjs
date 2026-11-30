@@ -27,6 +27,118 @@ function fixture() {
   return { work: new AiWorkspace(options), options, host, files, journals, saved: () => saved, calls: () => calls, keyReads: () => keyReads };
 }
 
+function nextEditReview(work) {
+  return new Promise(resolve => {
+    const check = () => {
+      if (!work.pendingEditReview) return;
+      unsubscribe();
+      resolve(work.pendingEditReview);
+    };
+    const unsubscribe = work.subscribe(check);
+    check();
+  });
+}
+
+test('edit confirmation is optional and persisted, and one visible approval applies one proposal', { timeout: 3000 }, async () => {
+  const f = fixture();
+  let visible = true, locks = 0;
+  f.options.appVisible = () => visible;
+  f.options.holdScreen = () => { locks++; return () => { locks--; }; };
+  await f.work.initialize();
+  assert.equal(f.work.reviewEdits, false);
+  await f.work.setReviewEdits(true);
+  assert.equal(f.saved().reviewEdits, true);
+  f.options.storage.load = async () => f.saved();
+  const work = new AiWorkspace(f.options);
+  await work.initialize();
+  assert.equal(work.reviewEdits, true);
+  work.writeScope = 'new';
+  work.setPrompt('Create the test note');
+  const run = work.run();
+  const proposal = await nextEditReview(work);
+  assert.equal(locks, 0);
+  assert.equal(proposal.changes[0].kind, 'create');
+  assert.equal(proposal.changes[0].path, 'Welcome.md');
+  assert.match(proposal.changes[0].after, /# Welcome/);
+  assert.equal(f.files.size, 0);
+  assert.equal(f.journals.length, 0);
+  assert.equal(f.calls(), 1);
+  visible = false;
+  assert.equal(work.decideEditReview(proposal.id, 'approve'), false);
+  visible = true;
+  assert.equal(work.decideEditReview('unrelated', 'approve'), false);
+  assert.equal(work.decideEditReview(proposal.id, 'approve'), true);
+  assert.equal(work.decideEditReview(proposal.id, 'approve'), false);
+  await run;
+  assert.equal(locks, 0);
+  assert.equal(f.files.get('Welcome.md').text, proposal.changes[0].after);
+  assert.equal(work.chat.at(-1).status, 'completed');
+  assert.equal(f.calls(), 2);
+  assert(!JSON.stringify(f.saved()).includes(proposal.id));
+  await work.setReviewEdits(false);
+  assert.equal(f.saved().reviewEdits, false);
+});
+
+test('skip, Stop and workspace close discard waiting edits without making more model calls', { timeout: 3000 }, async () => {
+  for (const action of ['skip', 'stop', 'dispose']) {
+    const f = fixture();
+    await f.work.initialize();
+    await f.work.setReviewEdits(true);
+    f.work.writeScope = 'new'; f.work.setPrompt('Create the test note');
+    const run = f.work.run(), proposed = await nextEditReview(f.work);
+    if (action === 'skip') assert(f.work.decideEditReview(proposed.id, 'skip'));
+    else f.work[action]();
+    assert.equal(f.work.decideEditReview(proposed.id, 'approve'), false);
+    await run;
+    assert.equal(f.files.size, 0);
+    assert.equal(f.journals.length, 0);
+    assert.equal(f.calls(), 1);
+    assert.equal(f.work.task.state, 'stopped');
+    assert.equal(f.work.pendingEditReview, null);
+  }
+});
+
+test('a steer supersedes the pending proposal and the replacement needs a fresh approval', { timeout: 3000 }, async () => {
+  const f = fixture(), requests = [];
+  f.options.transport = async req => {
+    requests.push(JSON.parse(req.body));
+    if (requests.length === 3) return response([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Updated direction applied.' }] }]);
+    const path = requests.length === 1 ? 'Original.md' : 'Replacement.md';
+    return response([{ type: 'function_call', name: 'create_note', call_id: path, arguments: JSON.stringify({ path, markdown: '# ' + path }) }]);
+  };
+  await f.work.initialize();
+  await f.work.setReviewEdits(true);
+  f.work.writeScope = 'new'; f.work.setPrompt('Create Original');
+  const run = f.work.run(), first = await nextEditReview(f.work);
+  f.work.setFollowUpDraft('Create only Replacement instead.');
+  assert(await f.work.submitFollowUp('steer'));
+  const second = await nextEditReview(f.work);
+  assert.notEqual(second.id, first.id);
+  assert.equal(second.changes[0].path, 'Replacement.md');
+  assert.equal(f.work.decideEditReview(first.id, 'approve'), false);
+  assert.equal(f.files.size, 0);
+  assert(requests[1].input.some(item => item.type === 'function_call_output' && JSON.parse(item.output).status === 'superseded'));
+  assert(f.work.decideEditReview(second.id, 'approve'));
+  await run;
+  assert.deepEqual([...f.files.keys()], ['Replacement.md']);
+});
+
+test('toolbar warning covers all actions and broad write targets while ask-only access has no warning', async () => {
+  const { work } = fixture();
+  await work.initialize();
+  assert.equal(work.wideWriteAccess, false);
+  work.mode = 'all';
+  assert.equal(work.wideWriteAccess, true);
+  work.mode = 'edit'; work.writeScope = 'vault';
+  assert.equal(work.wideWriteAccess, true);
+  work.mode = 'ask';
+  assert.equal(work.wideWriteAccess, false);
+  work.mode = 'organize'; work.writeScope = 'folder'; work.outputFolder = '';
+  assert.equal(work.wideWriteAccess, true);
+  work.outputFolder = 'Work';
+  assert.equal(work.wideWriteAccess, false);
+});
+
 test('Android can continue a sixth request without an HTTP response and records the in-flight visibility change', async () => {
   const f = fixture();
   const { diagnostics } = diagnosticFixture();
@@ -626,11 +738,11 @@ test('a Trash-only task exposes immediate Undo after the separate user confirmat
  f.work.setPrompt('Propose this note for Trash');await f.work.run();assert.equal(f.work.history.length,0);assert(f.files.has('Task A.md'));await f.work.confirmTrash();assert(!f.files.has('Task A.md'));assert.equal(f.work.history.length,1);assert(f.work.chat.at(-1).actions.some(op=>op.kind==='trash'&&op.path==='Task A.md'));assert(f.saved().chat.at(-1).actions.some(op=>op.kind==='trash'));
  await f.work.undo(f.work.history[0]);assert.equal(f.files.get('Task A.md').text,'Original A');assert.equal(calls,2);
 });
-test('partially confirmed Trash retains immediate recovery and removes only completed proposals from the pending list',async()=>{
+test('partially confirmed Trash retains immediate recovery and drops a stale proposal so it can be drafted again',async()=>{
  const f=fixture();await f.host.create('Task A.md','Original A');await f.host.create('Task B.md','Original B');await f.work.initialize();await f.work.newTask({path:'Task A.md'});f.work.mode='organize';f.work.readScope='vault';f.work.writeScope='vault';let calls=0;
  f.options.transport=async()=>response(++calls===1?[{type:'function_call',call_id:'search',name:'search_notes',arguments:'{"query":"Task","limit":4,"offset":0}'}]:calls===2?[{type:'function_call',call_id:'trash',name:'propose_trash',arguments:'{"references":["N1","N2"]}'}]:[{type:'message',role:'assistant',content:[{type:'output_text',text:'Awaiting your choice.'}]}]);
  f.work.setPrompt('Propose both sample notes for Trash');await f.work.run();f.files.get('Task B.md').text+=' Human edit';await f.work.confirmTrash();
- assert(!f.files.has('Task A.md'));assert.equal(f.work.agent.pendingTrash.length,1);assert.equal(f.work.history.length,1);assert.equal(f.work.history[0].status,'interrupted');assert.equal(f.work.chat.at(-1).actions.filter(op=>op.kind==='trash').length,1);
+ assert(!f.files.has('Task A.md'));assert.equal(f.work.agent.pendingTrash.length,0);assert.equal(f.work.history.length,1);assert.equal(f.work.history[0].status,'interrupted');assert.equal(f.work.chat.at(-1).actions.filter(op=>op.kind==='trash').length,1);
  await f.work.undo(f.work.history[0]);assert.equal(f.files.get('Task A.md').text,'Original A');assert.match(f.files.get('Task B.md').text,/Human edit/);assert.equal(calls,3);
 });
 test('a secret in a prompt is blocked locally before reading the key or calling OpenAI; draft remains', async () => {
