@@ -81,7 +81,12 @@ export function obsidianAgentHost(app: App, vault: Vault, current: () => boolean
         guard();
         if (now !== expected) throw new VaultReviewInterrupted("stale");
       }
-      const item = fileFor(file); vaultPath(path); if (vault.getAbstractFileByPath(path)) throw Error("The destination name already exists.");
+      const item = fileFor(file);
+      vaultPath(path);
+      if (vault.getAbstractFileByPath(path)) {
+        if (expected !== undefined) throw new VaultReviewInterrupted("stale");
+        throw Error("The destination name already exists.");
+      }
       // Link edits are separate, version-checked tool actions; a move never silently changes other notes.
       verifyBeforeMove?.();
       await vault.rename(item, normalizePath(path)); guard(); if (item.path !== path || vault.getAbstractFileByPath(path) !== item) throw Error("The move could not be confirmed."); file.path = item.path; file.title = item.basename;
