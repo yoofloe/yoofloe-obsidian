@@ -27,6 +27,7 @@ import { ComposerOptions } from "./composer-options";
 import { sizeComposerInput, submitComposerShortcut } from "./composer-input";
 import { addCopyLogsButton, copyDiagnostics, RecentIssuesModal } from "./diagnostics-view";
 import { VaultChangeReviewModal } from "./vault-change-review-modal";
+import { locateReadingPosition, restoredScrollTop, type ReadingPosition } from "./chat-position";
 import { fitChatTables } from "./chat-tables";
 
 export const AI_VIEW = "yoofloe-ai";
@@ -40,7 +41,7 @@ const COMPOSER_ACTIONS = {
   stopping: { label: "Stopping…", icon: "loader-circle" },
   finishing: { label: "Finishing…", icon: "loader-circle" },
 };
-const WORK_STATUS = { running: "Working…", paused: "Paused at request limit", completed: "Completed", stopped: "Stopped", failed: "Could not finish" };
+const WORK_STATUS = { running: "Working…", paused: "Paused", completed: "Completed", stopped: "Stopped", failed: "Could not finish" };
 const ACTIVITY_ICON = { working: "loader-circle", done: "check", waiting: "clock-3", blocked: "triangle-alert" };
 const ACTIVITY_LABEL = { working: "In progress", done: "Done", waiting: "Waiting", blocked: "Needs attention" };
 const QUEUE_STATUS = { queued: "Queued", "steer-pending": "Waiting to steer", sending: "Sending", review: "Review before sending" };
@@ -52,6 +53,7 @@ export class YoofloeAiView extends ItemView {
   private unsubscribe: (() => void) | null = null;
   private stopViewport: (() => void) | null = null;
   private rendering: Component | null = null;
+  private readonly turnRenderers = new WeakMap<Element, Component>();
   private saveTimer: number | undefined;
   private durationTimer: number | undefined;
   private budgetTimer: number | undefined;
@@ -87,6 +89,7 @@ export class YoofloeAiView extends ItemView {
   private generatedVisible = new Map<string, number>();
   private layout: ViewLayout = "chat";
   private savedChatScroll = 0;
+  private readingPosition?: ReadingPosition;
   private savedSearchScroll = 0;
   private savedSettingsScroll = 0;
   private readChatPosition: (() => void) | null = null;
@@ -457,10 +460,10 @@ export class YoofloeAiView extends ItemView {
       input.addEventListener("input", () => {
         w.customMaximum = input.value; const count = customRequestLimit(input.value); if (count !== null) w.maximum = count;
         w.preview = ""; error.textContent = w.limitProblem; input.setAttribute("aria-invalid", String(!!w.limitProblem));
-        const run = this.contentEl.querySelector<HTMLButtonElement>(".y-ai-send"); if (run) run.disabled = !this.actionReady();
+        const run = this.contentEl.querySelector<HTMLButtonElement>(".y-ai-resume, .y-ai-send"); if (run) run.disabled = !this.actionReady();
         this.refreshLimitDisclosure(); this.saveSoon();
       });
-      wrap.createEl("small", { text: "Positive whole numbers, such as 20 or 50. This counts model responses and audio transcriptions. File transfer and cleanup requests are separate.", cls: "y-ai-hint" });
+      wrap.createEl("small", { text: "Positive whole numbers, such as 20 or 50. Counts model requests, context compression and audio transcription. File transfer and cleanup requests are separate.", cls: "y-ai-hint" });
     }
     el.createEl("p", { text: w.maximum === "none" ? "No request-count limit: the task continues until it finishes or you stop it. API charges can accumulate. Context, rate and account limits still apply; repeated failures stop locally." : "One task may use several paid OpenAI requests. A finite limit pauses the task so you can choose whether to continue.", cls: "y-ai-hint" });
   }
@@ -472,7 +475,7 @@ export class YoofloeAiView extends ItemView {
       const label = el.createEl("label", { cls: "y-ai-field" }); label.createSpan({ text: "Custom tool count" });
       const input = label.createEl("input", { value: w.customOnlineMaximum ?? String(w.onlineMaximum), attr: { "aria-label": "Custom tool count", inputmode: "numeric", placeholder: "E.g. 20" } }); input.maxLength = 32; input.disabled = w.busy;
       const error = label.createSpan({ text: w.limitProblem, cls: "y-ai-limit-error", attr: { role: "status" } });
-      input.addEventListener("input", () => { w.customOnlineMaximum = input.value; const count = customRequestLimit(input.value); if (count !== null) w.onlineMaximum = count; error.textContent = w.limitProblem; input.setAttribute("aria-invalid", String(!!w.limitProblem)); const send = this.contentEl.querySelector<HTMLButtonElement>(".y-ai-send"); if (send) send.disabled = !this.actionReady(); this.saveSoon(); });
+      input.addEventListener("input", () => { w.customOnlineMaximum = input.value; const count = customRequestLimit(input.value); if (count !== null) w.onlineMaximum = count; error.textContent = w.limitProblem; input.setAttribute("aria-invalid", String(!!w.limitProblem)); const send = this.contentEl.querySelector<HTMLButtonElement>(".y-ai-resume, .y-ai-send"); if (send) send.disabled = !this.actionReady(); this.saveSoon(); });
     }
     el.createEl("p", { text: "Search, analysis and image calls are counted separately from API requests and have tool charges. Audio transcription uses an API request. Once the tool budget is spent, the model can finish using evidence already gathered.", cls: "y-ai-hint" });
   }
@@ -507,8 +510,10 @@ export class YoofloeAiView extends ItemView {
     for (const text of nodes) { const index = text.data.toLocaleLowerCase().indexOf(query); if (index < 0) continue; const after = text.splitText(index), tail = after.splitText(query.length), mark = el.createEl("mark", { text: after.data }); after.replaceWith(mark); void tail; }
   }
   private markdown(el: HTMLElement, text: string, sourcePath = this.work.source?.path ?? ""): void {
-    const rendering = this.rendering;
-    if (!rendering) return;
+    if (!this.rendering) return;
+    const turn = el.closest(".y-ai-exchange");
+    const rendering = turn ? this.rendering.addChild(new Component()) : this.rendering;
+    if (turn) this.turnRenderers.set(turn, rendering);
     const result = el.createDiv({ cls: "y-ai-result markdown-rendered" }); result.inert = true;
     void MarkdownRenderer.render(this.app, safeNoteMarkdown(text), result, sourcePath, rendering).then(() => {
       if (!result.isConnected) return; result.querySelectorAll<HTMLInputElement>("input").forEach(input => { input.disabled = true; });
@@ -833,7 +838,10 @@ export class YoofloeAiView extends ItemView {
     }
   }
   private updateWorkHeading(metadata: HTMLElement, turn: ChatTurn): void {
+    const latest = turn.id === this.work.chat.at(-1)?.id && !this.chatQuery;
     const label = turn.status === "running" && this.work.stopping ? "Stopping…" :
+      turn.status === "paused" && latest && this.work.task?.pausedForReads ? "Paused after repeated reads" :
+      turn.status === "paused" && latest && this.work.task?.hasPendingResponse ? "Response pending" :
       turn.status === "paused" && turn.pausedForCompaction ? "Paused at context compaction" :
       turn.status === "paused" && turn.pausedForServer ? "Paused for OpenAI" :
       turn.status === "paused" && turn.pausedForConnection ? "Paused for connection" :
@@ -850,6 +858,9 @@ export class YoofloeAiView extends ItemView {
   private renderWorkDetails(el: HTMLElement, turn: ChatTurn): void {
     el.empty();
     el.createEl("p", { text: `${turn.model || "Saved conversation"} · ${turn.requests} API request(s)${turn.online ? ` · web ${turn.online.search} · analysis ${turn.online.analysis} · images ${turn.online.image}` : ""}${turn.transcriptions ? ` · audio ${turn.transcriptions}` : ""}`, cls: "y-ai-hint" });
+    if (this.work.chat.at(-1)?.id === turn.id && this.work.task && !this.chatQuery && this.work.task.state !== "idle" &&
+        (this.work.busy || this.work.canContinue))
+      el.createEl("p", { text: this.work.task.requestSummary, cls: "y-ai-hint" });
     if (turn.inputTokens || turn.outputTokens)
       el.createEl("p", { text: `Task usage · ${turn.inputTokens.toLocaleString()} input · ${turn.outputTokens.toLocaleString()} output tokens`, cls: "y-ai-hint" });
     for (const coverage of turn.readCoverage ?? []) {
@@ -963,7 +974,11 @@ export class YoofloeAiView extends ItemView {
       } else {
         const focusedSummary = existing?.querySelector(".y-ai-work > summary") === el.ownerDocument.activeElement;
         const exchange = this.renderTurn(conversation, turn);
-        if (existing) existing.replaceWith(exchange);
+        if (existing) {
+          const previous = this.turnRenderers.get(existing);
+          if (previous) this.rendering?.removeChild(previous);
+          existing.replaceWith(exchange);
+        }
         if (focusedSummary) exchange.querySelector<HTMLElement>(".y-ai-work > summary")?.focus({ preventScroll: true });
         this.renderedTurn = { ...turn };
       }
@@ -987,6 +1002,7 @@ export class YoofloeAiView extends ItemView {
     this.stopOpeningChatFollow = stopOpeningFollow;
     messages.addEventListener("pointerdown", stopOpeningFollow, { passive: true });
     messages.addEventListener("keydown", stopOpeningFollow);
+    messages.addEventListener("wheel", stopOpeningFollow, { passive: true });
     const updateButton = () => {
       const focused = jump.ownerDocument.activeElement === jump;
       jump.hidden = this.searchOpen || filtered || !!this.chatQuery || !messages.clientHeight || nearLatest(messages);
@@ -997,6 +1013,7 @@ export class YoofloeAiView extends ItemView {
       scrollTop = messages.scrollTop;
     };
     const goToLatest = () => {
+      this.readingPosition = undefined;
       move(messages.scrollHeight);
       this.savedChatScroll = scrollTop;
     };
@@ -1015,6 +1032,7 @@ export class YoofloeAiView extends ItemView {
       if (atLatest && this.savedChatScroll > messages.scrollHeight - messages.clientHeight) return;
       this.savedChatScroll = scrollTop;
       this.followChat = atLatest;
+      this.readingPosition = atLatest && this.work.autoScrollChat ? undefined : locateReadingPosition(messages);
       stopOpeningFollow();
     };
     this.readChatPosition = readPosition;
@@ -1027,7 +1045,13 @@ export class YoofloeAiView extends ItemView {
       updateAnchoring();
       if (messages.clientHeight && !filtered && !this.chatQuery && !this.selectingText && !this.chatCopy.selection()) {
         if (shouldFollow()) goToLatest();
-        else if (this.savedChatScroll > scrollTop) move(this.savedChatScroll);
+        else {
+          const restored = restoredScrollTop(messages, this.readingPosition);
+          if (restored !== undefined) {
+            move(restored);
+            this.savedChatScroll = scrollTop;
+          } else if (this.savedChatScroll > scrollTop) move(this.savedChatScroll);
+        }
       }
       updateButton();
     };
@@ -1061,18 +1085,47 @@ export class YoofloeAiView extends ItemView {
     const bar = this.contentEl.querySelector<HTMLElement>(".y-ai-review-bar");
     if (!bar) return;
     const proposal = this.work.pendingEditReview;
-    const id = proposal?.id ?? "";
-    if (bar.dataset.reviewId === id) return;
+    const w = this.work;
+    const paused = w.canContinue ? w.task : null;
+    const trash = !w.settingsLocked ? w.agent?.pendingTrash.length : 0;
+    const id = proposal?.id ?? (paused ? "paused-" + paused.resumeAction.label : trash ? "trash-" + trash : "");
+    if (bar.dataset.reviewId === id) {
+      const resume = bar.querySelector<HTMLButtonElement>(".y-ai-resume");
+      if (resume) resume.disabled = !this.actionReady();
+      return;
+    }
     bar.dataset.reviewId = id;
     bar.empty();
-    bar.hidden = !proposal;
+    bar.hidden = !id;
+    if (!proposal && paused) {
+      const action = paused.resumeAction;
+      bar.createSpan({ text: action.hint });
+      this.button(bar, action.label, () => {
+        if (bar.isConnected && w.task === paused && w.canResumeWithLimit) void w.continueTask();
+      }, !this.actionReady(), "mod-cta y-ai-resume");
+      this.button(bar, "Finish here", () => { if (bar.isConnected && w.task === paused) void w.finishHere(); });
+    } else if (!proposal && trash) {
+      bar.createSpan({ text: `${trash} note${trash === 1 ? "" : "s"} pending · nothing moved` });
+      this.button(bar, "Review Trash", () => {
+        this.showLayout("settings");
+        const card = this.contentEl.querySelector<HTMLElement>(".y-ai-trash-review");
+        card?.scrollIntoView({ block: "nearest" });
+        card?.focus({ preventScroll: true });
+      });
+      this.button(bar, "Keep notes", () => { if (bar.isConnected) w.dismissTrash(); });
+    }
     if (!proposal) return;
     const count = proposal.changes.length;
     bar.createSpan({ text: `${count} proposed change${count === 1 ? "" : "s"}`, attr: { role: "status" } });
     this.button(bar, "Review changes", () => {
-      if (this.editReviewModal || this.work.pendingEditReview?.id !== id) return;
-      this.editReviewModal = new VaultChangeReviewModal(this.app, this.work, proposal, () => { this.editReviewModal = null; });
-      this.editReviewModal.open();
+      if (this.editReviewModal?.reviewId === id || this.work.pendingEditReview?.id !== id) return;
+      // The previous Android sheet may still be animating out. Its close event
+      // must not clear the handle to a newer proposal.
+      const modal = new VaultChangeReviewModal(this.app, this.work, proposal, () => {
+        if (this.editReviewModal === modal) this.editReviewModal = null;
+      });
+      this.editReviewModal = modal;
+      modal.open();
     });
   }
   private refreshComposer(): void {
@@ -1112,7 +1165,7 @@ export class YoofloeAiView extends ItemView {
         setIcon(run, icon);
       }
       run.disabled = w.busy ? !w.canStop : !this.actionReady();
-      run.hidden = !!followUp && !w.busy && !w.canContinue;
+      run.hidden = w.canContinue || !!followUp && !w.busy;
       run.classList.toggle("mod-warning", w.busy);
       run.classList.toggle("mod-cta", !w.busy);
     }
@@ -1361,9 +1414,13 @@ export class YoofloeAiView extends ItemView {
       this.chatCopy.reset();
       this.lastConversationId = w.library.active; this.olderChats = []; this.olderOffset = 0; this.chatVisible = 10;
       this.followUpClosed = false;
+      this.readingPosition = undefined;
       this.savedChatScroll = 0; this.savedSearchScroll = 0; this.followChat = true;
     } else {
       this.readChatPosition?.();
+      if (previousChat?.clientHeight && !previousChat.hasAttribute("data-search-results") &&
+          (!this.followChat || !w.autoScrollChat))
+        this.readingPosition = locateReadingPosition(previousChat) ?? this.readingPosition;
       if (this.chatQuery && previousChat?.clientHeight && previousChat.dataset.searchResults === this.chatQuery) this.savedSearchScroll = previousChat.scrollTop;
     }
     el.classList.toggle("y-ai-library-open", this.libraryOpen);
@@ -1418,8 +1475,8 @@ export class YoofloeAiView extends ItemView {
     const primarySettings = scroll.createDiv({ cls: "y-ai-settings-grid" }), secondarySettings = scroll.createDiv({ cls: "y-ai-settings-secondary" });
     if (w.canContinue) {
       const pause = scroll.createDiv({ cls: "y-ai-card" }); pause.createEl("strong", { text: `Paused · ${w.task?.requests ?? 0} request(s) used` });
-      pause.createEl("p", { text: w.task?.hasPendingResponse ? "Choose Continue to check the accepted OpenAI response by ID. Checking its status uses no additional model request." : `Continue with the original model (${w.task?.modelId ?? w.model.model}) and original data/change scopes. Earlier tool results and completed changes are reused, not replayed. Continuation is available while this vault session stays open.`, cls: "y-ai-hint" });
-      this.limitControl(pause); this.onlineLimitControl(pause); this.button(pause, "Finish here", () => void w.finishHere(), w.busy); this.button(pause, "New task", () => void w.newTask(), w.busy);
+      pause.createEl("p", { text: w.task?.resumeAction.hint, cls: "y-ai-hint" });
+      this.limitControl(pause); this.onlineLimitControl(pause); this.button(pause, "New task", () => void w.newTask(), w.busy);
     }
     const scope = this.details(primarySettings, "scope", "Permissions");
     this.settingSummary(scope, "Access", w.mode === "ask" ? `Read: ${SCOPE_LABELS[w.readScope]}` : w.readScope === w.writeScope ? SCOPE_LABELS[w.readScope] : `Read: ${SCOPE_LABELS[w.readScope]} · Write: ${WRITE_SCOPE_LABELS[w.writeScope]}`, "sliders-horizontal");
@@ -1518,12 +1575,15 @@ export class YoofloeAiView extends ItemView {
     }
     this.renderResponseRecoveryHint(this.settingsExpanded ? scroll : transcriptBody);
     if (w.agent?.pendingTrash.length) {
-      const trash = scroll.createDiv({ cls: "y-ai-card" }); trash.createEl("strong", { text: "Review before moving to trash" });
+      const trash = scroll.createDiv({ cls: "y-ai-card y-ai-trash-review", attr: { tabindex: "-1" } });
+      trash.createEl("strong", { text: "Review before moving to trash" });
       for (const item of w.agent.pendingTrash) trash.createEl("p", { text: item.path });
       this.button(trash, `Move ${w.agent.pendingTrash.length} note(s) to Trash`, () => void w.confirmTrash(), w.settingsLocked, "mod-warning");
+      this.button(trash, "Keep notes", () => w.dismissTrash(), w.settingsLocked);
     }
     if (w.task?.events.length) {
       const activity = this.details(secondarySettings, "activity", "Activity"); this.settingSummary(activity, "Activity", `${w.task.requests} used`, "activity");
+      activity.createEl("p", { text: w.task.requestSummary, cls: "y-ai-hint" });
       activity.createEl("p", { text: `${w.task.usage.input + w.task.usage.output} tokens · web ${w.task.online.search} · analysis ${w.task.online.analysis} · images ${w.task.online.image}`, cls: "y-ai-hint" });
       for (const event of w.task.events) activity.createEl("p", { text: event.text, cls: "y-ai-hint" });
       if (w.agent) for (const sent of w.agent.sent) activity.createEl("p", { text: `Read for OpenAI: ${sent.path} · ${sent.bytes} bytes`, cls: "y-ai-hint" });

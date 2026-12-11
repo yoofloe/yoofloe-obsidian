@@ -1,12 +1,12 @@
-# Yoofloe MCP Wrapper
+# Yoofloe MCP Wrapper (historical)
 
-Yoofloe Obsidian MCP is public for Yoofloe Free and Pro users. It lets MCP-capable agents use Yoofloe context and write grounded AI documents into your Obsidian vault.
+These instructions apply to the historical wrapper through [0.3.31](https://github.com/yoofloe/yoofloe-obsidian/releases/tag/0.3.31). Current standalone plugin releases do not include it. It lets MCP-capable agents use Yoofloe context and write grounded AI documents into your Obsidian vault.
 
 The connected MCP client or agent calls its own model provider or API. Yoofloe does not provide the model for this wrapper.
 
 ## Install
 
-1. Download `yoofloe-obsidian-mcp-wrapper.zip` from the latest Yoofloe Obsidian GitHub release.
+1. Download `yoofloe-obsidian-mcp-wrapper.zip` from the [0.3.31 release](https://github.com/yoofloe/yoofloe-obsidian/releases/tag/0.3.31).
 2. Unzip it on the machine where your MCP client runs.
 3. Generate a `pat_yfl_...` token in Yoofloe web app Settings.
 4. Configure the MCP client with:

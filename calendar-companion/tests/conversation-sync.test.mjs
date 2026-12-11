@@ -514,3 +514,27 @@ test('a failed Delete transaction preserves the active conversation and draft', 
   assert.match(a.work.libraryMessage,/saved copy is kept/i);
   assert.deepEqual(await a.local.device.keys('retired/'), []);
 });
+
+test('a shared round trip between devices never dispatches a model request on import',async()=>{
+  const desktop=peer(vault()), mobile=peer(vault());
+  await desktop.work.initialize();
+  const id=desktop.work.library.active;
+  await saveHistory(desktop,[message(id,'base',1,'From desktop')]);
+  assert(await desktop.work.syncConversation(id));
+  const first=desktop.work.activeConversation.shared;
+  mobile.sharedVault.receive(desktop.sharedVault);
+  await mobile.work.initialize();
+  assert(await mobile.work.openSyncedConversation(first.id,first.revision));
+  assert.equal(mobile.outgoing.length,0);
+  mobile.work.mode='ask';
+  mobile.work.setPrompt('Mobile follow-up');
+  await mobile.work.run();
+  assert.equal(mobile.outgoing.length,1);
+  const updated=mobile.work.activeConversation.shared;
+  assert.notEqual(updated.revision,first.revision);
+  desktop.sharedVault.receive(mobile.sharedVault);
+  await desktop.work.refreshSharedConversations();
+  assert(await desktop.work.openSyncedConversation(updated.id,updated.revision));
+  assert.equal(desktop.outgoing.length,0);
+  assert.equal(desktop.work.chat.at(-1).request,'Mobile follow-up');
+});

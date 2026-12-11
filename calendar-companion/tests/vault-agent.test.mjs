@@ -374,3 +374,31 @@ test("Vault search ranks permitted notes beyond the first 2,000 entries without 
   assert.deepEqual(page.notes.map(note => note.path), [tail.path]);
   assert.equal(page.next_offset, null);
 });
+
+test('unreviewed paths and duplicate targets cannot enter a current edit proposal', async()=>{
+  const f=fixture();
+  let reviews=0;
+  const agent=new VaultAgent(f.host,f.policy,()=>true,async()=>{reviews++;return 'approve'});
+  const read=await agent.execute('read_notes',{notes:[{reference:'N1',from_line:1,through_line:0}]});
+  const valid={reference:'N1',version:read.notes[0].version,action:'replace',markdown:'Reviewed'};
+  for(const changes of [[valid,valid],[{...valid,reference:'../../private.md'}],[{...valid,reference:'N500'}],
+    [{...valid,action:'delete'}],[{...valid,path:'Elsewhere.md'}]]){
+    await assert.rejects(agent.execute('apply_changes',{changes}));
+  }
+  assert.equal(f.files.get('Notes/Plan.md').text,'# Plan\nOriginal');
+  assert.equal(reviews,0); assert.equal(f.trace.length,0);
+});
+test('a reviewed multi-note proposal preserves both originals for recovery', async()=>{
+  const f=fixture();let approvals=0;
+  const agent=new VaultAgent(f.host,f.policy,()=>true,async changes=>{
+    assert.equal(f.trace.length,0);
+    assert.deepEqual(changes.map(item=>item.path).sort(),['Notes/Other.md','Notes/Plan.md']);
+    approvals++; return 'approve';
+  });
+  const targets=await agent.execute('search_notes',{query:'Plan Other',limit:10,offset:0});
+  const before=await agent.execute('read_notes',{notes:targets.notes.map(n=>({reference:n.reference,from_line:1,through_line:0}))});
+  await agent.execute('apply_changes',{changes:before.notes.map(n=>({reference:n.reference,version:n.version,action:'append',markdown:'Saved once'}))});
+  assert.equal(approvals,1);
+  assert.deepEqual([...f.backups.values()].sort(),['# Other\nRelevant study','# Plan\nOriginal']);
+  assert.equal(f.trace.filter(x=>x==='write').length,2);
+});

@@ -535,6 +535,9 @@ test('a reduction above the threshold requires Continue before the next paid com
     { autoCompact: true, items: [{ type: 'compaction', encrypted_content: 'initial-context' }] });
   assert.deepEqual(routes, ['responses', 'compact', 'responses']); assert.equal(task.state, 'paused');
   assert.match(task.message, /one more compaction/);
+  assert.equal(task.resumeAction.label, 'Retry compaction');
+  assert.equal(task.compactions,1);
+  assert.equal(task.tokenChecks,2);
   await task.resume('none');
   assert.deepEqual(routes, ['responses', 'compact', 'responses', 'compact', 'responses']); assert.equal(task.state, 'completed');
 });
@@ -563,4 +566,26 @@ test('automatic compaction prunes the next request at the encrypted item and ret
   assert(inputs[1].input.some(item => item.type === 'function_call_output' && item.call_id === 'pending'));
   assert(task.events.some(event => event.text === 'Conversation context compacted.'));
   assert(!JSON.stringify(task.events).includes(compact.encrypted_content));
+});
+
+test('alternating reads pause before another request, resuming does not replay the six tools',async()=>{
+  let posts=0, reads=0;
+  const task=new AgentTask({current:()=>true,key:async()=> 'sk-synthetic-agent-key',gate:{busy:false},
+    executor:{execute:async()=>({notes:[{version:'v1',from_line:++reads%2,text:'Synthetic'}]})},
+    transport:async()=>reply(++posts<=6?[call('c'+posts)]:[text('Done')])});
+  await task.run('Read',{model:'gpt-6.2-sol'},'ask','none');
+  assert.equal(posts,6);assert.equal(task.state,'paused');assert.match(task.message,/same two reads/);
+  await task.resume('none');assert.equal(task.state,'completed');assert.equal(posts,7);assert.equal(reads,6);
+});
+test('a changing range can make progress for 66 rounds with high reported usage',async()=>{
+  let posts=0, reads=0;
+  const task=new AgentTask({current:()=>true,key:async()=> 'sk-synthetic-agent-key',gate:{busy:false},
+    executor:{execute:async()=>({notes:[{version:'v1',from_line:++reads,text:'A'}]})},
+    transport:async()=>{
+      const res=reply(++posts<66?[call('c'+posts)]:[text('Done')]);
+      const body=JSON.parse(res.text); body.usage.input_tokens=140799;
+      return {...res,text:JSON.stringify(body)};
+    }});
+  await task.run('Read',{model:'gpt-6.2-sol'},'ask','none');
+  assert.equal(posts,66);assert.equal(task.state,'completed');assert.equal(task.usage.input,66*140799);
 });

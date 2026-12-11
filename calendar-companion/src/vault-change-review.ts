@@ -6,7 +6,8 @@ export type VaultChange =
   | { kind: "asset"; path: string; name: string; bytes: number };
 
 export type ReviewDecision = "approve" | "skip" | "superseded";
-export interface VaultChangeReview { id: string; changes: readonly VaultChange[] }
+// Scoped to the pending proposal in memory. Never part of the task journal.
+export interface VaultChangeReview { id: string; changes: readonly VaultChange[]; revisionDraft?: string }
 export type ReviewVaultChanges = (changes: readonly VaultChange[]) => Promise<ReviewDecision>;
 
 export class VaultReviewInterrupted extends Error {

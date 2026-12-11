@@ -75,7 +75,7 @@ test('a temporary count error pauses an active task and keeps the pending steer 
   await firstRequest;assert(task.addSteer({id:crypto.randomUUID(),text:'Focus on the next passage'}));
   release();await running;
   assert.equal(task.state,'paused');assert.equal(task.canResume,true);assert.equal(sends,1);assert.equal(cleanups,0);
-  assert.match(task.message,/Choose Continue/);
+  assert.match(task.message,/Choose Check input & continue/);
   await task.resume(4);
   assert.equal(task.state,'completed');assert.equal(task.requests,2);assert.equal(counts,3);assert.equal(cleanups,1);
   assert.equal(statuses.filter(([,status])=>status==='applied').length,1);
