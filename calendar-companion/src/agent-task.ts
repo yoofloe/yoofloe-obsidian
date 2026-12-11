@@ -27,6 +27,7 @@ import { diagnoseTransport, observeHttp } from "./diagnostic-network";
 
 type RoundResult = { reply: AgentReply; trace?: string };
 interface PendingResponse {
+  checkOnly?: boolean;
   id: string; number: number; trace: string; keyBinding: string; recorded: boolean; ready?: AiHttpResponse;
   recording?: Promise<void>;
   cancel: () => Promise<AiHttpResponse>;
@@ -122,6 +123,7 @@ export class AgentTask {
   private cancelling?: Promise<void>;
   private preserveResponseOnUnload = false;
   resolvedResponseId?: string;
+  get checkingOnly(): boolean { return this.pendingResponse?.checkOnly === true; }
   get hasPendingResponse(): boolean { return !!this.pendingResponse; }
   get hasPendingSteer(): boolean { return this.pendingSteers.length > 0; }
   async waitForVaultReview(decision: Promise<ReviewDecision>): Promise<ReviewDecision> {
@@ -354,7 +356,9 @@ export class AgentTask {
     requestLimit(onlineMaximum); if (onlineMaximum !== "none" && onlineMaximum < this.onlineCalls) throw Error("The tool limit cannot be below calls already used."); this.onlineMaximum = onlineMaximum;
     if (this.pausedForCompaction && this.compactBeforeNextRequest !== undefined) this.compactedAboveThreshold = false;
     this.reads.reset();
-    await this.advance(maximum, checkOnly && this.hasPendingResponse);
+    // The intent belongs to this response ID, even across interrupted lookups.
+    if (checkOnly && this.pendingResponse) this.pendingResponse.checkOnly = true;
+    await this.advance(maximum, this.checkingOnly);
   }
   private async prepareSteer(note: SteerNote, key: string, maximum: RequestLimit): Promise<string | Record<string, unknown>[]> {
     const context = note.context;

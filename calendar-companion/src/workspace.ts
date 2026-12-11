@@ -1973,7 +1973,7 @@ export class AiWorkspace {
     if (automatic && (!task.waitingForAppReturn || this.options.appVisible?.() !== true ||
         this.options.appOnline?.() === false || this.options.gate.busy || !this.canResumeWithLimit)) return;
     if (!this.canResumeWithLimit) { this.message = this.limitProblem || "Choose a total limit above requests already used, or no request-count limit."; this.changed(); return; }
-    const checkOnly = !automatic && task.hasPendingResponse;
+    const checkOnly = task.checkingOnly || (!automatic && task.hasPendingResponse);
     if (checkOnly && this.followUps.length) this.holdQueue("Resume queued messages when ready.");
     task.clearAppReturnResume();
     task.diagnostics?.resume({ contextReused: true, requestNumber: task.hasPendingResponse ? task.requests : task.requests + 1,

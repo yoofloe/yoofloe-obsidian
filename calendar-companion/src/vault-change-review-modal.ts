@@ -1,19 +1,19 @@
 import { Modal, type App } from "obsidian";
 import type { VaultChange, VaultChangeReview } from "./vault-change-review";
 import type { AiWorkspace } from "./workspace";
-import { changeSections } from "./change-sections";
+import { changeSections, reviewPreview } from "./change-sections";
 
 const labels: Record<VaultChange["kind"], string> = {
   append: "Add to note", replace: "Replace note text", selection: "Replace selected text",
   properties: "Update properties", create: "Create note", rename: "Rename or move note",
   folder: "Create folder", asset: "Save generated attachment",
 };
-const previewLimit = 12000;
 
-function textPreview(parent: HTMLElement, heading: string, body: string): void {
+function textPreview(parent: HTMLElement, heading: string, body: string, other = ""): void {
   parent.createEl("h4", { text: heading });
-  const preview = parent.createEl("pre", { text: body ? body.slice(0, previewLimit) : "(empty)" });
-  if (body.length <= previewLimit) return;
+  const shown = reviewPreview(body, other);
+  const preview = parent.createEl("pre", { text: shown || "(empty)" });
+  if (shown === body) return;
   const more = parent.createEl("button", { text: "Show full text", attr: { type: "button" } });
   more.addEventListener("click", () => {
     preview.setText(body);
@@ -35,8 +35,8 @@ function showChange(parent: HTMLElement, change: VaultChange, index: number): vo
         panel.createEl("summary", { text: `${position + 1} of ${sections.length} · ${section.title}` });
         const expand = () => {
           if (!panel.open || panel.children.length > 1) return;
-          textPreview(panel, "Current text", section.before);
-          textPreview(panel, "Proposed text", section.after);
+          textPreview(panel, "Current text", section.before, section.after);
+          textPreview(panel, "Proposed text", section.after, section.before);
         };
         panel.open = position === 0;
         expand();
@@ -46,8 +46,10 @@ function showChange(parent: HTMLElement, change: VaultChange, index: number): vo
       full.createEl("summary", { text: "Compare full text" });
       full.addEventListener("toggle", () => {
         if (!full.open || full.children.length > 1) return;
-        textPreview(full, "Current text", change.before);
-        textPreview(full, "Proposed text", change.after);
+        full.createEl("h4", { text: "Current text" });
+        full.createEl("pre", { text: change.before || "(empty)" });
+        full.createEl("h4", { text: "Proposed text" });
+        full.createEl("pre", { text: change.after || "(empty)" });
       });
     } else if (change.kind === "create") textPreview(body, "New note text", change.after);
     else if (change.kind === "rename") body.createEl("p", { text: `New path → ${change.target}` });
@@ -102,7 +104,16 @@ export class VaultChangeReviewModal extends Modal {
       if (!editor.hidden) input.focus();
       refresh();
     });
-    input.addEventListener("input", refresh);
+    input.value = this.proposal.revisionDraft ?? "";
+    if (input.value) {
+      editor.hidden = send.hidden = false;
+      approve.hidden = true;
+      revise.setText("Back");
+    }
+    input.addEventListener("input", () => {
+      this.proposal.revisionDraft = input.value;
+      refresh();
+    });
     send.addEventListener("click", () => {
       if (this.resolved || editor.hidden) return;
       void this.work.reviseEditReview(this.proposal.id, input.value).then(message => {

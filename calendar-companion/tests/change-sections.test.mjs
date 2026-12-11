@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {changeSections} from '../dist/change-sections.js';
+import {changeSections,reviewPreview} from '../dist/change-sections.js';
 import {ReadCycle,resumeAction} from '../dist/task-progress.js';
 
 test('distant edits keep line numbers and two lines of context on a 100k document',()=>{
@@ -31,4 +31,12 @@ test('progress guard resets on edit, changed version, steering and same-round ba
   assert.equal(resumeAction({pausedForCompaction:true},false).label,'Send new request');
   assert.equal(resumeAction({pausedForCompaction:true},true).label,'Retry compaction');
   assert.equal(resumeAction({pausedForServer:true},false).label,'Send new request');
+});
+
+test('a long unchanged paragraph cannot push the pending edit beyond the initial preview',()=>{
+  const prefix='P'.repeat(13000)+'\n';
+  const [section]=changeSections(prefix+'old',prefix+'revised');
+  assert(reviewPreview(section.before,section.after).endsWith('old'));
+  assert(reviewPreview(section.after,section.before).endsWith('revised'));
+  assert(reviewPreview('x'.repeat(30000)).length<=12004);
 });

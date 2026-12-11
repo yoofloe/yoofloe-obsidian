@@ -2196,10 +2196,13 @@ test('an app switch invalidates open approval controls and changed permissions c
   const f=fixture();await f.work.initialize();await f.work.setReviewEdits(true);
   f.work.writeScope='new';f.work.setPrompt('Create');
   const run=f.work.run(), prior=await nextEditReview(f.work);
+  prior.revisionDraft='Unsent revision across app switch';
   f.work.appVisibilityChanged(false); f.work.appVisibilityChanged(true);
   assert(!f.work.decideEditReview(prior.id,'approve'));
   const current=f.work.pendingEditReview;
   assert.notEqual(current.id,prior.id);
+  assert.equal(current.revisionDraft,prior.revisionDraft);
+  assert(!JSON.stringify(f.saved()).includes(prior.revisionDraft));
   f.work.mode='ask';
   assert(f.work.decideEditReview(current.id,'approve'));await run;
   assert.equal(f.files.size,0); assert.equal(f.journals.length,0);
@@ -2215,4 +2218,36 @@ test('keeping a proposed Trash note never calls the file removal path',async()=>
   f.work.dismissTrash();await f.work.confirmTrash();
   assert.equal(f.work.agent.pendingTrash.length,0);assert.equal(f.files.get('Keep.md').text,'Original');
   assert.equal(f.work.history.length,0);assert.equal(n,2);
+});
+
+test('an Android return during a manual response check cannot bill a further request', {timeout:5000}, async()=>{
+  const f=appSwitchFixture();
+  await f.work.initialize(); f.work.setResponseRecovery(true); f.work.setAppSwitchContinuation(true);
+  f.work.writeScope='new'; f.work.maximum='none';f.work.setPrompt('Create one file.');
+  f.access.retrieve=async()=>({status:500,text:'{}'});
+  await f.work.run();assert(f.work.canContinue);
+  const entered=deferred();
+  f.access.retrieve=async (_id,_key,signal)=>{
+    entered.resolve();
+    return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('Interrupted')),{once:true}));
+  };
+  const lookup=f.work.continueTask();
+  await entered.promise;
+  f.show(false);f.network(false);f.show(true);
+  await lookup;
+  assert.equal(f.work.task.waitingForAppReturn,true);
+  assert.equal(f.work.task.checkingOnly,true);
+  f.access.retrieve=async()=>backgroundReply('completed',backgroundCreate);
+  const resumed=new Promise(resolve=>{
+    const unsubscribe=f.work.subscribe(()=>{
+      if(f.work.busy||!f.work.task.checkedResponse)return;
+      unsubscribe();resolve();
+    });
+  });
+  f.network(true);
+  await resumed;
+  assert.equal(f.posts.length,1);assert.equal(f.work.task.state,'paused');
+  assert.equal(f.files.get('Recovered.md').text,'Recovered exactly once.');
+  assert.equal(f.work.task.checkingOnly,false);
+  await f.work.finishHere();
 });

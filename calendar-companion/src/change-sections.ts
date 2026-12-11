@@ -52,3 +52,13 @@ export function changeSections(before: string, after: string): ChangeSection[] {
     after: excerpt(b, nextFrom, nextTo),
   }));
 }
+
+/** Keep the first changed character on screen even after a long, unchanged line. */
+export function reviewPreview(body: string, other = "", limit = 12000): string {
+  if (body.length <= limit) return body;
+  let offset = 0;
+  while (offset < body.length && offset < other.length && body[offset] === other[offset]) offset++;
+  const start = Math.min(body.length - limit, Math.max(0, offset - 240));
+  const end = start + limit;
+  return (start ? "… " : "") + body.slice(start, end) + (end < body.length ? " …" : "");
+}
