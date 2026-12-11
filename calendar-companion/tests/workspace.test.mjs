@@ -203,7 +203,7 @@ test('Android can continue a sixth request without an HTTP response and records 
   assert.equal(pausedTurn.status, 'paused');
   assert.equal(f.work.canContinue, true);
   assert.equal(f.work.canResumeWithLimit, false);
-  assert.match(f.work.message, /may still incur charges.*Choose Continue to send a new request/s);
+  assert.match(f.work.message, /may still incur charges.*Choose Send new request to resume/s);
 
   await f.work.run();
   assert.equal(attempts.length, 6);
@@ -2144,4 +2144,75 @@ test('closing the workspace before the receipt can be saved never treats it as d
   assert.deepEqual(f.cancellations, [receiptId]);
   assert.equal(f.saved().backgroundResponseReceipts, undefined);
   assert.equal(f.posts.length, 1); assert.equal(f.lookups.length, 0);
+});
+
+test('manual Check response handles a tool once and cannot dispatch the next paid POST',async()=>{
+  const f=recoveryFixture();
+  await f.work.initialize(); f.work.setResponseRecovery(true);
+  f.work.writeScope='new'; f.work.maximum='none'; f.work.setPrompt('Create a test note.');
+  await f.work.run();
+  assert.equal(f.work.task.resumeAction.label,'Check response');
+  f.access.retrieve=async()=>backgroundReply('completed',backgroundCreate);
+  await f.work.continueTask();
+  assert.equal(f.work.task.state,'paused');
+  assert.equal(f.posts.length,1); assert.equal(f.work.task.lookups,2);
+  assert.equal(f.work.task.checkedResponse,true);
+  assert.equal(f.files.get('Recovered.md').text,'Recovered exactly once.');
+  assert(!f.work.task.hasPendingResponse);
+  assert.notEqual(f.work.task.resumeAction.label,'Check response');
+  await f.work.finishHere();
+  assert.equal(f.posts.length,1);
+});
+
+test('revision uses a fresh proposal and leaves the unsent composer untouched', {timeout:5000}, async()=>{
+  const f=fixture();let round=0;
+  f.options.transport=async request=>{
+    const body=JSON.parse(request.body);
+    if (++round===2) {
+      assert(JSON.stringify(body.input).includes('Make it shorter'));
+      assert(!JSON.stringify(body.input).includes('Unsent draft'));
+    }
+    return response(round<=2?[{type:'function_call',call_id:'edit'+round,name:'create_note',
+      arguments:JSON.stringify({path:'Welcome.md',markdown:round===1?'Original proposal':'Short'})}]:
+      [{type:'message',role:'assistant',content:[{type:'output_text',text:'Done'}]}]);
+  };
+  await f.work.initialize();await f.work.setReviewEdits(true);
+  f.work.writeScope='new';f.work.setPrompt('Draft');
+  const run=f.work.run(), first=await nextEditReview(f.work);
+  f.work.followUpDraft='Unsent draft';
+  assert(await f.work.reviseEditReview('invalid','Make it shorter'));
+  assert.equal(await f.work.reviseEditReview(first.id,'Make it shorter'),'');
+  const next=await nextEditReview(f.work);
+  assert.notEqual(first.id,next.id);assert.equal(f.files.size,0);
+  assert(!f.work.decideEditReview(first.id,'approve'));
+  assert(f.work.decideEditReview(next.id,'approve'));
+  await run;
+  assert.equal(f.files.get('Welcome.md').text,'Short');
+  assert.equal(f.work.followUpDraft,'Unsent draft');
+  assert.equal(round,3);
+});
+
+test('an app switch invalidates open approval controls and changed permissions cancel the write', {timeout:4000}, async()=>{
+  const f=fixture();await f.work.initialize();await f.work.setReviewEdits(true);
+  f.work.writeScope='new';f.work.setPrompt('Create');
+  const run=f.work.run(), prior=await nextEditReview(f.work);
+  f.work.appVisibilityChanged(false); f.work.appVisibilityChanged(true);
+  assert(!f.work.decideEditReview(prior.id,'approve'));
+  const current=f.work.pendingEditReview;
+  assert.notEqual(current.id,prior.id);
+  f.work.mode='ask';
+  assert(f.work.decideEditReview(current.id,'approve'));await run;
+  assert.equal(f.files.size,0); assert.equal(f.journals.length,0);
+});
+
+test('keeping a proposed Trash note never calls the file removal path',async()=>{
+  const f=fixture(); await f.host.create('Keep.md','Original');await f.work.initialize();
+  await f.work.newTask({path:'Keep.md'}); f.work.mode='organize';let n=0;
+  f.options.transport=async()=>response(++n===1?[{type:'function_call',call_id:'trash',name:'propose_trash',arguments:'{"references":["N1"]}'}]:
+    [{type:'message',role:'assistant',content:[{type:'output_text',text:'Review.'}]}]);
+  f.work.setPrompt('Propose'); await f.work.run();
+  assert.equal(f.work.agent.pendingTrash.length,1);
+  f.work.dismissTrash();await f.work.confirmTrash();
+  assert.equal(f.work.agent.pendingTrash.length,0);assert.equal(f.files.get('Keep.md').text,'Original');
+  assert.equal(f.work.history.length,0);assert.equal(n,2);
 });

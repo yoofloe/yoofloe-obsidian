@@ -29,15 +29,15 @@ At a finite boundary the task pauses. Increase the **total** limit or choose no 
 the same model, original scopes, tool results and cumulative usage. Completed writes are not replayed. **Finish here**
 ends continuation without sending another request. Continuation is available while the current vault session stays open;
 closing/restarting the app keeps saved answers and completed changes but does not automatically resume requests.
-If an OpenAI host lookup failure pauses the task, restore the connection and choose **Continue** in that vault session.
+If an OpenAI host lookup failure pauses the task, restore the connection and choose **Send new request** in that vault session.
 On Android, long OpenAI replies use an HTTP stream. The plugin waits for the final response before executing any returned note edits.
 On supported Android WebViews, Yoofloe reads the final event directly from OpenAI as it arrives.
 The screen can stay awake during preparation, input checks and generation. If Obsidian is hidden before generation, the task pauses.
 Continue reuses a verified input count when the prepared request is identical.
-If the Android transport fails before returning a usable response, keep Obsidian visible and choose **Continue** to send a new request from the last confirmed step in the same vault session.
+If the Android transport fails before returning a usable response, keep Obsidian visible and choose **Send new request** to resume from the last confirmed step in the same vault session.
 The earlier request still counts toward the total and may incur charges. With a finite hosted-tool limit, an unconfirmed request that included hosted tools pauses those tools for the task.
 
-Android users can opt in to **Settings → Privacy → Recover interrupted responses** on this device. OpenAI temporarily stores request and response data for retrieval. Once OpenAI returns a response ID, **Continue** checks that same response, including at the task's request limit. The device saves the ID in its encrypted conversation state. After reopening Obsidian, **Retrieve saved response** checks the result for the original message. File actions from a closed session require a new task. [OpenAI background mode](https://developers.openai.com/api/docs/guides/background)
+Android users can opt in to **Settings → Privacy → Recover interrupted responses** on this device. OpenAI temporarily stores request and response data for retrieval. Once OpenAI returns a response ID, **Check response** retrieves that same response, even at the task’s request limit. This manual check can handle permitted actions from the result. It pauses before a further paid request. Automatic continuation after switching apps still follows your existing choice and limits. The device saves the ID in its encrypted conversation state. After reopening Obsidian, **Retrieve saved response** checks the result for the original message. File actions from a closed session require a new task. [OpenAI background mode](https://developers.openai.com/api/docs/guides/background)
 With response recovery enabled, Android users can also enable **Continue when switching apps** for new tasks. Approved model requests and note actions can continue while Obsidian is still running. After returning to the same vault session, the plugin can automatically continue a safe unsent step or look up an accepted response by ID. Model requests still count toward the task's limit. An uncertain submission or an OpenAI server error needs your review.
 
 Opening the first note connects it to a conversation that has no note, even when an earlier answer or unsent draft is present.
@@ -103,7 +103,8 @@ model usage. Image previews use the selected Markdown only, with embedded files 
 
 With automatic compaction enabled, a task that still has work to do can use one OpenAI compaction request
 when an over-threshold reply provides no usable checkpoint. This counts toward the API request limit.
-If compaction fails or the next input is still as large, the task pauses for review. Confirmed edits are kept.
+If compaction fails or the next input is still as large, the task pauses for review. **Retry compaction** requests compression again. **Send new request** sends a new model request and may incur charges. **Finish here** keeps confirmed edits.
+If the same two note reads alternate three times without a change, the task pauses before the next request. You can steer it toward a different section or finish. Activity separates model calls, compaction, audio, response checks and input checks.
 
 ## Sources and attachments
 
@@ -132,7 +133,7 @@ Generated images, charts and documents are cached locally with type/size/hash ch
 permitted file tool copies a verified result into the chosen output folder without overwriting existing files.
 Per-file generated downloads are streamed with a 12 MiB cap, including when OpenAI reports an unknown file size. File transfer and cleanup calls do not consume the model/transcription request count. Recovery keeps newer human edits.
 
-Model response/transcription requests and built-in search/analysis/image calls have separate counters and optional limits, both defaulting
+Model, compression and transcription requests and built-in search/analysis/image calls have separate counters and optional limits, both defaulting
 to **No limit**. Hosted tools and transcription can add charges beyond text tokens; a request count is not a price cap.
 Read [OpenAI pricing](https://developers.openai.com/api/docs/pricing) before choosing a large task.
 
@@ -149,7 +150,7 @@ Read [OpenAI pricing](https://developers.openai.com/api/docs/pricing) before cho
 
 The model requests typed tools; local code checks permissions, paths, note versions and recovery before performing them.
 Turn on **Settings → Access → Confirm changes before editing** to review AI-proposed vault changes on this device.
-The review shows the file paths and proposed text, property, or path changes. Approve to apply that proposal, or skip it to stop the task and keep earlier work.
+The review shows the file paths and proposed text, property, or path changes. For long edits, open a numbered section or compare the full text. Approve the proposal as a group, choose **Revise** to send a new direction for a fresh proposal, or choose **Skip & stop** to keep earlier work. Sending a revision may incur additional API charges. **Review Trash** opens the separate confirmation. **Keep notes** dismisses the proposal without moving files.
 A changed note needs a fresh proposal. **All actions** and broad write targets show a small warning in the toolbar that opens **Access**.
 Chat tables fit the panel and wrap long cells. When there is too little room for the columns, each row shows its values with their column labels.
 Expanded mode adds OpenAI-hosted web search, Python analysis and image generation when needed. The analysis

@@ -245,16 +245,52 @@ export class AiWorkspace {
     finally { this.savingReviewEdits = false; this.changed(); }
   }
   private async requestEditReview(changes: readonly VaultChange[], task: AgentTask, current: () => boolean): Promise<ReviewDecision> {
-    if (!current() || this.task !== task || this.editReview) return "skip";
+    if (!current() || this.task !== task || this.editReview || !this.reviewEdits) return "skip";
     if (task.hasPendingSteer) return "superseded";
+    const policy = JSON.stringify(this.policy());
     const proposal = { id: crypto.randomUUID(), changes };
     const decision = new Promise<ReviewDecision>(resolve => { this.editReview = { proposal, current, resolve }; });
     task.diagnostics?.event("approval", "waiting", { count: changes.length, requestNumber: task.requests });
     const result = await task.waitForVaultReview(decision);
+    if (result === "approve" && (!current() || this.task !== task || !this.reviewEdits ||
+        this.options.appVisible?.() === false || JSON.stringify(this.policy()) !== policy)) {
+      task.diagnostics?.event("approval", "skipped", { reason: "scope", count: changes.length });
+      return "skip";
+    }
     task.diagnostics?.event("approval", result === "approve" ? "ok" : "skipped", {
       count: changes.length, requestNumber: task.requests, reason: result === "superseded" ? "superseded" : "user_action",
     });
     return result;
+  }
+  async reviseEditReview(id: string, instruction: string): Promise<string> {
+    const review = this.editReview, task = this.task, access = this.activeAccess;
+    const valid = () => this.editReview === review && review?.proposal.id === id && review.current() &&
+      this.task === task && this.canSteer && this.options.appVisible?.() !== false;
+    if (!valid() || !access || this.followUpSaving) return "This proposal is no longer available.";
+    const text = instruction.trim();
+    if (!text || text.length > FOLLOW_UP_TEXT_LIMIT) return "Enter a shorter revision instruction.";
+    if (this.followUps.length >= FOLLOW_UP_LIMIT) return "Review the queued messages before adding another.";
+    try { safeOutbound(text); }
+    catch { return "Remove credentials or sensitive values from the instruction."; }
+    // A revision must never inherit an unsent draft, attachments or reference.
+    const entry: FollowUp = { id: crypto.randomUUID(), access, text, status: "steer-pending",
+      context: { reference: null, attachments: [] } };
+    this.followUpSaving = true;
+    this.followUps = [...this.followUps, entry];
+    this.changed("progress");
+    try {
+      await this.persist();
+      if (!valid()) {
+        this.setFollowUpStatus(entry.id, "review");
+        this.holdQueue("Review the unsent revision before continuing.");
+        return "The task changed. Your revision was not sent.";
+      }
+      this.deliverSteer(entry, task);
+      return this.editReview === review ? "Your revision needs review." : "";
+    } catch {
+      this.followUps = this.followUps.filter(item => item.id !== entry.id);
+      return "Could not save your revision. The proposal is unchanged.";
+    } finally { this.followUpSaving = false; this.changed(); }
   }
   decideEditReview(id: string, decision: "approve" | "skip"): boolean {
     const review = this.editReview;
@@ -552,6 +588,8 @@ export class AiWorkspace {
   }
   appVisibilityChanged(visible: boolean): void {
     if (!this.current || !this.task) return;
+    if (!visible && this.editReview)
+      this.editReview.proposal = { ...this.editReview.proposal, id: crypto.randomUUID() };
     this.task.appVisibilityChanged(visible);
     this.changed("progress");
     if (visible) this.resumeAfterAppSwitch();
@@ -1757,7 +1795,7 @@ export class AiWorkspace {
         diagnostic?.finish("paused", resumeOnReturn ? "return_to_app" :
           task?.hasPendingResponse ? "check_response" : this.canResumeWithLimit ? "continue" : "raise_limit", {
           requestNumber: task?.requests || undefined,
-          reason: task?.connectionPauseReason ?? (task?.pausedForCompaction ? "compaction_required" : task?.pausedForServer ? "http" : task?.pausedForInput ? "input_budget" : "request_limit"),
+          reason: task?.connectionPauseReason ?? (task?.checkedResponse ? "response_checked" : task?.pausedForReads ? "repeated_reads" : task?.pausedForCompaction ? "compaction_required" : task?.pausedForServer ? "http" : task?.pausedForInput ? "input_budget" : "request_limit"),
         });
       } else if (completed) diagnostic?.finish("completed", "none", { requestNumber: task?.requests || undefined });
       else {
@@ -1935,6 +1973,8 @@ export class AiWorkspace {
     if (automatic && (!task.waitingForAppReturn || this.options.appVisible?.() !== true ||
         this.options.appOnline?.() === false || this.options.gate.busy || !this.canResumeWithLimit)) return;
     if (!this.canResumeWithLimit) { this.message = this.limitProblem || "Choose a total limit above requests already used, or no request-count limit."; this.changed(); return; }
+    const checkOnly = !automatic && task.hasPendingResponse;
+    if (checkOnly && this.followUps.length) this.holdQueue("Resume queued messages when ready.");
     task.clearAppReturnResume();
     task.diagnostics?.resume({ contextReused: true, requestNumber: task.hasPendingResponse ? task.requests : task.requests + 1,
       requestLimit: this.maximum, ...(automatic ? { action: "app_switch_resume" as const } : { evidence: "user_action" as const }) });
@@ -1945,12 +1985,12 @@ export class AiWorkspace {
     try {
       await this.persist();
       if (!this.stopRequested && this.current) {
-        await task.resume(this.maximum, this.onlineMaximum);
+        await task.resume(this.maximum, this.onlineMaximum, checkOnly);
         if (this.current) { await this.collectTask(task, agent); completed = task.state === "completed"; }
       }
     } catch (error) { this.message = error instanceof Error ? error.message : "This task could not continue. No retry was made."; }
     finally { unsubscribe(); }
-    if (await this.finishRun(task, completed) && !task.draftingCalendar) await this.drainQueue();
+    if (await this.finishRun(task, completed) && !task.draftingCalendar && !checkOnly) await this.drainQueue();
   }
   async finishHere(): Promise<boolean> {
     if (this.busy || !this.canContinue) return false;
@@ -2129,8 +2169,14 @@ export class AiWorkspace {
     }
     finally { this.busy = false; this.changed(); }
   }
+  dismissTrash(): void {
+    if (!this.agent?.pendingTrash.length || this.settingsLocked || !this.current) return;
+    this.agent.pendingTrash.length = 0;
+    this.message = "Trash proposal dismissed. All notes are kept.";
+    this.changed();
+  }
   async confirmTrash(): Promise<void> {
-    if (!this.agent || this.settingsLocked || !this.current) return; this.busy = true; this.changed();
+    if (!this.agent?.pendingTrash.length || this.settingsLocked || !this.current) return; this.busy = true; this.changed();
     let failed = false;
     try { await this.agent.confirmTrash(); this.message = "Selected notes moved to Obsidian Trash. Open Recovery to revert the changes."; }
     catch (error) { failed = true; this.message = error instanceof Error ? error.message : "Trash could not be confirmed. No retry was made."; }

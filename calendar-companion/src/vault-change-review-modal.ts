@@ -1,6 +1,7 @@
 import { Modal, type App } from "obsidian";
 import type { VaultChange, VaultChangeReview } from "./vault-change-review";
 import type { AiWorkspace } from "./workspace";
+import { changeSections } from "./change-sections";
 
 const labels: Record<VaultChange["kind"], string> = {
   append: "Add to note", replace: "Replace note text", selection: "Replace selected text",
@@ -8,19 +9,6 @@ const labels: Record<VaultChange["kind"], string> = {
   folder: "Create folder", asset: "Save generated attachment",
 };
 const previewLimit = 12000;
-
-function changedLines(before: string, after: string): { before: string; after: string } {
-  let start = 0, end = 0;
-  const common = Math.min(before.length, after.length);
-  while (start < common && before[start] === after[start]) start++;
-  while (end < common - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
-  const from = start ? before.lastIndexOf("\n", start - 1) + 1 : 0;
-  const cut = (text: string) => {
-    const lineEnd = text.indexOf("\n", text.length - end);
-    return text.slice(from, lineEnd < 0 ? undefined : lineEnd + 1);
-  };
-  return { before: cut(before), after: cut(after) };
-}
 
 function textPreview(parent: HTMLElement, heading: string, body: string): void {
   parent.createEl("h4", { text: heading });
@@ -41,9 +29,26 @@ function showChange(parent: HTMLElement, change: VaultChange, index: number): vo
     const body = item.createDiv({ cls: "y-ai-review-body" });
     if ("before" in change) {
       if (change.before === change.after) { body.createEl("p", { text: "The proposed text matches the current text." }); return; }
-      const excerpt = changedLines(change.before, change.after);
-      textPreview(body, "Current text", excerpt.before);
-      textPreview(body, "Proposed text", excerpt.after);
+      const sections = changeSections(change.before, change.after);
+      for (const [position, section] of sections.entries()) {
+        const panel = body.createEl("details", { cls: "y-ai-change-section" });
+        panel.createEl("summary", { text: `${position + 1} of ${sections.length} · ${section.title}` });
+        const expand = () => {
+          if (!panel.open || panel.children.length > 1) return;
+          textPreview(panel, "Current text", section.before);
+          textPreview(panel, "Proposed text", section.after);
+        };
+        panel.open = position === 0;
+        expand();
+        panel.addEventListener("toggle", expand);
+      }
+      const full = body.createEl("details");
+      full.createEl("summary", { text: "Compare full text" });
+      full.addEventListener("toggle", () => {
+        if (!full.open || full.children.length > 1) return;
+        textPreview(full, "Current text", change.before);
+        textPreview(full, "Proposed text", change.after);
+      });
     } else if (change.kind === "create") textPreview(body, "New note text", change.after);
     else if (change.kind === "rename") body.createEl("p", { text: `New path → ${change.target}` });
     else if (change.kind === "folder") body.createEl("p", { text: "Create an empty folder at this path." });
@@ -61,23 +66,49 @@ export class VaultChangeReviewModal extends Modal {
     super(app);
     this.modalEl.addClass("y-ai-change-review");
   }
+  get reviewId(): string { return this.proposal.id; }
   onOpen(): void {
     this.titleEl.setText("Review proposed changes");
     const content = this.contentEl;
-    content.createEl("p", { text: "Approve this proposal to apply the changes below. Each new proposal needs its own approval." });
+    content.createEl("p", { text: "Review all changes together. Skip to stop this task and keep earlier edits." });
     this.proposal.changes.forEach((change, index) => showChange(content, change, index));
+    const editor = content.createDiv({ cls: "y-ai-revise" });
+    editor.hidden = true;
+    const input = editor.createEl("textarea", { attr: { rows: "3", "aria-label": "How should the proposal change?", placeholder: "What should change?" } });
+    const feedback = editor.createEl("p", { attr: { role: "status" }, text: "Sending a revision may use another paid request. The next proposal needs approval." });
     const actions = content.createDiv({ cls: "y-ai-review-actions" });
-    const skip = actions.createEl("button", { text: "Skip changes", attr: { type: "button" } });
-    const approve = actions.createEl("button", { text: "Approve changes", cls: "mod-cta", attr: { type: "button" } });
+    const skip = actions.createEl("button", { text: "Skip & stop", attr: { type: "button" } });
+    const revise = actions.createEl("button", { text: "Revise", attr: { type: "button" } });
+    const count = this.proposal.changes.length;
+    const approve = actions.createEl("button", { text: `Approve ${count} change${count === 1 ? "" : "s"}`, cls: "mod-cta", attr: { type: "button" } });
+    const send = actions.createEl("button", { text: "Send revision", cls: "mod-cta", attr: { type: "button" } });
+    send.hidden = true;
     const refresh = () => {
       if (this.work.pendingEditReview?.id !== this.proposal.id) { this.close(); return; }
-      approve.disabled = this.work.followUpSaving;
+      approve.disabled = revise.disabled = skip.disabled = this.work.followUpSaving;
+      send.disabled = this.work.followUpSaving || !input.value.trim();
+      input.disabled = this.work.followUpSaving;
     };
     this.unsubscribe = this.work.subscribe(refresh);
     const decide = (decision: "approve" | "skip") => {
       if (this.resolved) return;
       this.resolved = this.work.decideEditReview(this.proposal.id, decision);
     };
+    revise.addEventListener("click", () => {
+      editor.hidden = !editor.hidden;
+      approve.hidden = !editor.hidden;
+      send.hidden = editor.hidden;
+      revise.setText(editor.hidden ? "Revise" : "Back");
+      if (!editor.hidden) input.focus();
+      refresh();
+    });
+    input.addEventListener("input", refresh);
+    send.addEventListener("click", () => {
+      if (this.resolved || editor.hidden) return;
+      void this.work.reviseEditReview(this.proposal.id, input.value).then(message => {
+        if (message && feedback.isConnected) feedback.setText(message);
+      });
+    });
     skip.addEventListener("click", () => decide("skip"));
     approve.addEventListener("click", () => decide("approve"));
     refresh();

@@ -100,7 +100,7 @@ test('a WebView failure before headers can use native HTTP only after explicit C
     executor:{execute:async()=>assert.fail('No local tools expected')}});
   await task.run('Read',{model:'gpt-6.2-sol'},'ask',2);
   assert.equal(directPosts,1);assert.equal(nativePosts,0);assert.equal(task.canResume,true);
-  assert.match(task.message,/Continue will use Obsidian HTTP/);
+  assert.match(task.message,/new request will use Obsidian HTTP/);
   await task.resume(2);
   assert.equal(directPosts,1);assert.equal(nativePosts,1);assert.equal(task.state,'completed');
 });

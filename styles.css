@@ -8,104 +8,12 @@
 .calendar-companion .calendar-companion-hint { color: var(--text-muted); font-size: var(--font-small); margin-block: 0.5rem; overflow-wrap: anywhere; }
 .calendar-companion-model-details .setting-item { padding-block: 0.5rem; }
 .calendar-companion input, .calendar-companion textarea { scroll-margin-block-start: 24px; }
-.calendar-question > h2 { margin-bottom: 0.25rem; }
-.calendar-question > .setting-item { padding-block: 0.65rem; border-top: none; }
-.calendar-question-field .setting-item { display: block; }
-.calendar-question-field .setting-item-control { margin-top: 0.5rem; width: 100%; }
-.calendar-question textarea { width: 100%; min-height: 5.5rem; resize: vertical; }
-.calendar-query-scope { padding: 0.65rem 0.8rem; background: var(--background-secondary); border-radius: 0.65rem; font-size: var(--font-small); }
-.calendar-question details { margin-block: 0.65rem; }
-.calendar-question summary { cursor: pointer; color: var(--text-muted); font-size: var(--font-small); padding-block: 0.4rem; }
-.calendar-question details pre { max-height: 34vh; overflow-y: auto; font-size: var(--font-small); }
-.calendar-question section h3 { font-size: var(--font-ui-medium); margin-block: 0 0.4rem; }
 @media (max-width: 600px) {
   .calendar-companion .setting-item { flex-wrap: wrap; gap: 0.5rem; }
   .calendar-companion .setting-item-control { flex-wrap: wrap; max-width: 100%; }
   .calendar-companion select, .calendar-companion textarea { max-width: 100%; width: 100%; }
 }
 
-/* Note AI shares the host theme. Layout responds to the sheet's available width. */
-.calendar-note-modal {
-  width: min(1040px, calc(100vw - 32px));
-  height: min(86dvh, calc(var(--ycc-viewport-height, 100dvh) - 24px));
-  max-height: calc(var(--ycc-viewport-height, 100dvh) - 16px);
-  padding: 0;
-  overflow: hidden;
-}
-.modal.calendar-note-modal > .modal-close-button,
-.modal.calendar-note-modal > .modal-header-button,
-.modal.calendar-note-modal > .modal-header { display: none; }
-.modal.calendar-note-modal .modal-content { margin: 0; padding: 0; min-height: 0; overflow: hidden; }
-.calendar-note {
-  display: flex; flex-direction: column; height: 100%; overflow: hidden;
-  container: ycc-note / inline-size;
-}
-.calendar-note-header {
-  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-  padding: 0.65rem 1rem; border-bottom: 1px solid var(--background-modifier-border);
-  flex-shrink: 0;
-}
-.calendar-note-header h2 { font-size: var(--font-ui-medium); margin: 0; }
-.calendar-note-header > div:first-child { min-width: 0; }
-.calendar-note-header .calendar-note-title { font-size: var(--font-small); color: var(--text-muted); white-space: normal; max-height: 4.5em; overflow: auto; overflow-wrap: anywhere; margin: 0.25rem 0 0; }
-.calendar-note-keyboard .calendar-note-title { max-height: 1.5em; }
-.calendar-note-keyboard.calendar-note-editing-context .calendar-note-composer { display: none; }
-.is-mobile .modal-container.calendar-note-container .modal.calendar-note-modal { padding: 0; }
-.modal.calendar-note-modal .calendar-note .setting-item { border: 0; padding: 0; min-width: 0; }
-.calendar-note .calendar-note-button .setting-item-info,
-.calendar-note .calendar-note-input .setting-item-info { display: none; }
-.calendar-note .setting-item-control { min-width: 0; gap: 0.4rem; }
-.calendar-note button { min-height: 44px; white-space: normal; height: auto; }
-.calendar-note-scroll { overflow: auto; overscroll-behavior: contain; padding: 0.85rem 1rem; flex: 1; min-height: 0; }
-.calendar-note-title { font-weight: var(--font-semibold); margin: 0 0 0.25rem; overflow-wrap: anywhere; }
-.calendar-note-meta, .calendar-note-cost { color: var(--text-muted); font-size: var(--font-small); line-height: 1.45; margin-block: 0.4rem; }
-.calendar-note-status { font-size: var(--font-small); padding: 0.7rem; border-radius: 0.65rem; background: var(--background-secondary); }
-.calendar-note summary { padding-block: 0.7rem; min-height: 44px; cursor: pointer; font-size: var(--font-small); color: var(--text-muted); }
-.calendar-note pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: var(--font-small); line-height: 1.6; user-select: text; margin: 0; }
-.calendar-note-result { background: var(--background-secondary); border-radius: 0.7rem; padding: 0.85rem; margin-block: 0.5rem; min-width: 0; }
-.calendar-note-result h3 { font-size: var(--font-ui-small); margin: 0 0 0.65rem; }
-.calendar-note-review pre { font-family: var(--font-monospace); font-size: var(--font-smallest); }
-.calendar-note-calendar .setting-item { display: block; margin-block: 0.6rem; }
-.calendar-note-calendar .setting-item-control { margin-top: 0.4rem; }
-.calendar-note textarea, .calendar-note select { width: 100%; max-width: 100%; }
-.calendar-note-composer {
-  border-top: 1px solid var(--background-modifier-border); background: var(--background-primary);
-  padding: 0.65rem 1rem; flex-shrink: 1; min-height: 0;
-  max-height: 50%; overflow: auto; overscroll-behavior: contain;
-}
-.calendar-note-composer:empty, .calendar-note-submit:empty { display: none; }
-.calendar-note-submit { flex-shrink: 0; padding: 0.35rem 1rem 0.65rem; background: var(--background-primary); }
-.calendar-note-submit .setting-item, .calendar-note-submit .setting-item-control, .calendar-note-submit button { width: 100%; }
-.calendar-note-markdown { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.calendar-note-markdown .mermaid, .calendar-note-markdown .table-wrapper,
-.calendar-note-markdown .calendar-note-table, .calendar-note-markdown .math-block { max-width: 100%; overflow: auto; overscroll-behavior: contain auto; }
-.calendar-note-table table { width: max-content; min-width: 100%; max-width: none; }
-.calendar-note-markdown svg { max-width: 100%; height: auto; }
-.calendar-note-more { margin-bottom: 0.45rem; }
-.calendar-note-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.5rem; }
-.calendar-note-actions button { box-shadow: none; background: var(--background-secondary); border-radius: 1.25rem; padding: 0.4rem 0.8rem; font-size: var(--font-small); }
-.calendar-note-actions button[aria-pressed="true"] { background: var(--interactive-accent); color: var(--text-on-accent); }
-.calendar-note-composer > .setting-item, .calendar-note-composer .setting-item-control { width: 100%; }
-.calendar-note-composer textarea { min-height: 3.8rem; max-height: 7rem; resize: none; }
-.calendar-note-composer > .setting-item button { width: 100%; }
-.calendar-note-output-actions > .setting-item, .calendar-note-output-actions button { width: 100%; }
-.calendar-note-composer details > .setting-item { margin-bottom: 0.4rem; }
-@container ycc-note (min-width: 740px) {
-  .calendar-note-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
-  .calendar-note-source { min-width: 0; }
-  .calendar-note-result { margin-top: 0; }
-}
-@media (max-height: 500px) {
-  .calendar-note-header { padding-block: 0.3rem; }
-  .calendar-note-composer { padding-block: 0.35rem; max-height: 40%; flex-shrink: 1; }
-  .calendar-note-composer textarea { min-height: 44px; height: 44px; }
-  .calendar-note-cost { margin-block: 0.2rem; font-size: var(--font-smallest); }
-}
-@media (max-width: 600px) {
-  .is-phone .modal-container.calendar-note-container { align-items: flex-end; padding: var(--safe-area-inset-top, 0px) 0 var(--safe-area-inset-bottom, env(safe-area-inset-bottom)); }
-  .is-phone .modal.calendar-note-modal { width: 100%; height: min(92dvh, calc(var(--ycc-viewport-height, 100dvh) - var(--safe-area-inset-bottom, 0px) - var(--safe-area-inset-top, 0px))); max-height: calc(var(--ycc-viewport-height, 100dvh) - var(--safe-area-inset-bottom, 0px) - var(--safe-area-inset-top, 0px)); border-radius: 18px 18px 0 0; margin: 0; }
-  .calendar-note-modal .modal-content { padding: 0; }
-}
 .yoofloe-ai { --y-ai-tool-size:32px; display:flex; flex-direction:column; height:100%; min-height:0; min-width:0; padding:0; overflow:hidden; color:var(--text-normal); background:var(--background-primary); container-type:inline-size; }
 .yoofloe-ai * { box-sizing:border-box; }
 .workspace-leaf-content .view-content.yoofloe-ai { padding:0; }
@@ -191,6 +99,7 @@
 .yoofloe-ai .y-ai-result .y-ai-table.is-stacked thead { position:absolute; width:1px; height:1px; overflow:hidden; opacity:0; }
 .yoofloe-ai .y-ai-result .y-ai-table.is-stacked tbody tr { padding:4px 0; margin:6px 0; border:1px solid var(--background-modifier-border); border-radius:8px; }
 .yoofloe-ai .y-ai-result .y-ai-table.is-stacked td { width:auto; padding:4px 8px; border:0; }
+.yoofloe-ai .y-ai-result .y-ai-table.is-stacked .y-ai-cell-label::before { content:attr(data-label); }
 .yoofloe-ai .y-ai-result .y-ai-table.is-stacked .y-ai-cell-label { display:block; color:var(--text-muted); font-size:var(--font-ui-smaller); font-weight:var(--font-semibold); user-select:none; }
 .yoofloe-ai svg { max-width:100%; height:auto; }
 .yoofloe-ai mark { background:var(--text-highlight-bg); color:inherit; border-radius:2px; }
@@ -216,6 +125,14 @@
 .y-ai-change-review .y-ai-review-body { max-height:48vh; overflow:auto; }
 .y-ai-change-review .y-ai-review-body pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:8px; margin:4px 0 10px; background:var(--background-secondary); }
 .y-ai-change-review .y-ai-review-body h4 { margin:6px 0 0; font-size:var(--font-ui-small); }
+.y-ai-change-review .y-ai-change-section { border-inline-start:2px solid var(--interactive-accent); padding-inline-start:8px; margin-block:8px; }
+.y-ai-change-review .y-ai-revise textarea { width:100%; min-height:4.5em; resize:vertical; }
+.y-ai-change-review .y-ai-revise p { color:var(--text-muted); font-size:var(--font-ui-small); margin:4px 0; }
+.y-ai-change-review :is(.y-ai-revise, .y-ai-review-actions button)[hidden] { display:none; }
+.yoofloe-ai .y-ai-review-bar { max-height:30%; overflow:auto; flex-shrink:0; }
+.yoofloe-ai .y-ai-review-bar span { flex-basis:160px; overflow-wrap:anywhere; }
+.yoofloe-ai .y-ai-review-bar button { min-height:var(--y-ai-tool-size); height:auto; white-space:normal; padding:4px 8px; }
+.yoofloe-ai .y-ai-trash-review { overflow-wrap:anywhere; }
 .y-ai-change-review .y-ai-review-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-block-start:12px; }
 .yoofloe-ai .y-ai-dock { display:flex; flex-direction:column; gap:3px; flex-shrink:0; min-width:0; margin:0 10px 10px; padding:6px 8px 4px; border:1px solid var(--background-modifier-border); border-radius:14px; background:var(--background-primary); box-shadow:0 2px 6px rgba(0,0,0,0.03); container:y-ai-composer / inline-size; }
 .yoofloe-ai .y-ai-compose { --y-ai-reference-slot:28px; position:relative; min-height:0; min-width:0; }

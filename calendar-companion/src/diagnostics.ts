@@ -29,6 +29,7 @@ const reasons = [
   "tool_arguments", "note_reference_unavailable", "read_range",
   "version_conflict", "superseded", "already_executed", "storage", "vault_changed", "user_action",
   "no_verified_reply", "invalid_reply", "expired", "conflict", "not_found", "cancelled", "rejected",
+  "repeated_reads", "response_checked",
   "revision_unavailable", "invalid_revision", "session_reopened", "pending_confirmation", "unsupported", "compaction_required",
 ] as const;
 const actions = [
@@ -450,11 +451,11 @@ export class Diagnostics {
 const human = (value: string) => value.replaceAll("_", " ");
 const nextLabel: Record<DiagnosticReport["nextAction"], string> = {
   wait: "Wait for the running task or the app reply.",
-  continue: "Use Continue in the same active task.",
-  check_response: "Choose Continue to retrieve the existing OpenAI response.",
+  continue: "Review the next action in the same active task.",
+  check_response: "Choose Check response to retrieve the existing OpenAI response.",
   retrieve_response: "Use Retrieve saved response in this conversation to check the original OpenAI result.",
   return_to_app: "Return to Obsidian with a connection to continue the active task.",
-  raise_limit: "Increase the total request limit, then use Continue in the same task.",
+  raise_limit: "Increase the total request limit, then resume the same task.",
   review: "Review the task status and saved changes before sending again.",
   check_result: "Reopen the conversation or check the originating app for a saved result.",
   none: "No further action recorded.",

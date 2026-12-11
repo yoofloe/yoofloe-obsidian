@@ -1,3 +1,4 @@
+import { ReadCycle, resumeAction } from "./task-progress";
 import { MAX_AI_INPUT_BYTES, type AiModelOptions, type AiTransport, type AiHttpResponse } from "./ai-session";
 import { OPENAI_ENDPOINT, validateOpenAiKey, validateOpenAiOptions } from "./openai";
 import { OpenAiConnectionPause, OpenAiServerPause, openAiTransportFailure, requestOpenAiRound } from "./openai-request";
@@ -51,6 +52,8 @@ export class AgentTask {
   pausedForInput = false;
   pausedForServer = false;
   pausedForCompaction = false;
+  pausedForReads = false;
+  checkedResponse = false;
   connectionPauseReason: DiagnosticReason | undefined;
   online = emptyOnlineUsage();
   sources: WebSource[] = [];
@@ -59,6 +62,15 @@ export class AgentTask {
   sourceMode: SourceMode = "provided";
   onlineMaximum: RequestLimit = 8;
   transcriptions = 0;
+  compactions = 0;
+  lookups = 0;
+  tokenChecks = 0;
+  private readonly reads = new ReadCycle();
+  get resumeAction() { return resumeAction(this, this.compactBeforeNextRequest !== undefined); }
+  get requestSummary(): string {
+    const models = this.requests - this.transcriptions - this.compactions;
+    return `Model ${models} · Compaction ${this.compactions} · Audio ${this.transcriptions} · Status checks ${this.lookups} · Input checks ${this.tokenChecks}`;
+  }
   fileWarnings: string[] = [];
   uploadCleanupWarning = "";
   events: WorkEvent[] = [];
@@ -168,6 +180,9 @@ export class AgentTask {
   addSteer(note: SteerNote): boolean {
     if ((!this.busy && !this.canResume) || this.stopped || !this.options.current()) return false;
     safeOutbound(note.text);
+    this.reads.reset();
+    this.lastAction = "";
+    this.repeats = this.blockedRounds = 0;
     this.pendingSteers.push(note);
     this.diagnostics?.event("steer", "waiting", { operationId: note.id, action: "queued" });
     this.update("follow-up", "Steer queued for the next safe step.", "waiting");
@@ -326,17 +341,20 @@ export class AgentTask {
       if (this.items.some(item => item.type === "compaction"))
         this.diagnostics?.event("compaction", "ok", { action: "reused", contextReused: true });
     }
+    this.reads.reset();
+    this.compactions = this.lookups = this.tokenChecks = 0;
     this.requests = 0; this.calls.clear(); this.text = ""; this.events = []; this.eventId = 0; this.workedMs = 0; this.steerNotes = []; this.usage = { input: 0, output: 0, reasoning: 0 };
     if (initialNote) this.update("tool", `Attached note: ${initialNote}`);
     await this.advance(maximum);
   }
-  async resume(maximum: RequestLimit, onlineMaximum: RequestLimit = this.onlineMaximum): Promise<void> {
+  async resume(maximum: RequestLimit, onlineMaximum: RequestLimit = this.onlineMaximum, checkOnly = false): Promise<void> {
     requestLimit(maximum);
     if (this.state !== "paused" || this.busy || this.options.gate.busy || !this.options.current()) throw Error("This task is not available to continue in this vault session.");
     if (!this.pendingResponse && maximum !== "none" && maximum <= this.requests) throw Error("Choose a total request limit above the requests already used, or no request-count limit.");
     requestLimit(onlineMaximum); if (onlineMaximum !== "none" && onlineMaximum < this.onlineCalls) throw Error("The tool limit cannot be below calls already used."); this.onlineMaximum = onlineMaximum;
     if (this.pausedForCompaction && this.compactBeforeNextRequest !== undefined) this.compactedAboveThreshold = false;
-    await this.advance(maximum);
+    this.reads.reset();
+    await this.advance(maximum, checkOnly && this.hasPendingResponse);
   }
   private async prepareSteer(note: SteerNote, key: string, maximum: RequestLimit): Promise<string | Record<string, unknown>[]> {
     const context = note.context;
@@ -370,7 +388,7 @@ export class AgentTask {
   private pauseIfHidden(): boolean {
     if (this.options.appVisible?.() !== false || this.continueWhileAway || this.stopped || !this.options.current()) return false;
     if (this.pendingResponse) {
-      this.pauseForResponse("OpenAI accepted this request. Return to Obsidian and choose Continue to check its result.");
+      this.pauseForResponse("OpenAI accepted this request. Return to Obsidian and choose Check response to check its result.");
       return true;
     }
     this.state = "paused";
@@ -378,13 +396,15 @@ export class AgentTask {
     this.pendingSteers = [...this.sendingSteers, ...this.pendingSteers];
     this.sendingSteers = [];
     this.diagnostics?.event("visibility", "paused", { reason: "app_hidden", visible: false });
-    this.update("status", "Bring Obsidian to the foreground and choose Continue. Completed work is kept.", "waiting");
+    this.update("status", "Return to Obsidian to resume the task. Completed work is kept.", "waiting");
     return true;
   }
-  private async advance(maximum: RequestLimit): Promise<void> {
+  private async advance(maximum: RequestLimit, checkOnly = false): Promise<void> {
     this.busy = true; this.options.gate.busy = true; this.stopped = false; this.stopDeferredCleanup = false;
     this.resumeOnAppReturn = false;
     this.pausedForCompaction = false;
+    this.pausedForReads = false;
+    this.checkedResponse = false;
     this.pausedForInput = false; this.pausedForServer = false; this.connectionPauseReason = undefined; this.state = "running"; this.activeSince = Date.now();
     const previousFailure = this.diagnostics?.report.lastFailure;
     try {
@@ -417,7 +437,7 @@ export class AgentTask {
       while ((this.pendingResponse || maximum === "none" || this.requests < maximum) && !this.stopped && this.options.current()) {
         if (!this.pendingResponse && this.compactBeforeNextRequest !== undefined) {
           if (this.compactedAboveThreshold) {
-            this.pauseForCompaction("The task is still above the compaction threshold. Continue uses one more compaction request. You can also choose Finish here.", { inputTokens: this.compactBeforeNextRequest });
+            this.pauseForCompaction("The task is still above the compaction threshold. Choose Retry compaction to send one more compaction request. You can also choose Finish here.", { inputTokens: this.compactBeforeNextRequest });
             break;
           }
           await this.compactActiveContext(key, this.compactBeforeNextRequest);
@@ -439,6 +459,8 @@ export class AgentTask {
         const completeLocalWork = this.steerNotes.length === 0 && !this.pendingSteers.length && newFiles > 0 && (canSaveGenerated ? requestsVaultWork(this.initialInput) : localTools.some(tool => tool.name === "apply_changes") && requestsAttachedNoteEdit(this.initialInput) && this.options.executor.hasUneditedWritableNote?.() === true);
         if (completeLocalWork && !reply.calls.length) this.items.push({ role: "user", content: "The research or generation step has returned. Complete the original requested document work with the permitted vault tools if needed. Do not repeat the research just to save its results. If the original request only wanted an answer, give that answer." });
         if (!reply.calls.length && !completeLocalWork && !this.pendingSteers.length) { this.state = "completed"; this.update("status", this.fileWarnings.length ? "The answer is kept, but some files need attention. See the file messages below." : this.generated.length && !canSaveGenerated ? "Task complete. Generated files are available in this chat; use Save attachment to save a copy." : "Task complete. Review the answer and changed files below."); break; }
+        if (newFiles || reply.calls.length === 0) this.reads.reset();
+        let cycling = false;
         let roundBlocked = newFiles === 0 && reply.calls.length > 0;
         for (const call of reply.calls) {
           if (this.stopped || !this.options.current()) break;
@@ -495,18 +517,32 @@ export class AgentTask {
           roundBlocked = roundBlocked && blocked;
           const action = fingerprint + "\n" + result;
           this.repeats = action === this.lastAction ? this.repeats + 1 : 1; this.lastAction = action;
+          cycling = this.reads.record(call.name, result, this.requests, blocked || this.pendingSteers.length > 0);
           if (this.repeats >= 3) throw Error("The same action returned unchanged results three times. The task stopped to prevent a repeated loop; completed work is kept.");
         }
         if (this.stopped || !this.options.current() || this.state === "stopped") { this.state = "stopped"; break; }
         this.blockedRounds = roundBlocked ? this.blockedRounds + 1 : 0;
         if (this.blockedRounds >= 3) throw Error("Three consecutive steps could not perform any permitted action. The task stopped without an automatic retry; completed work is kept.");
+        if (cycling && !this.pendingSteers.length) {
+          this.pausedForReads = true;
+          this.state = "paused";
+          this.diagnostics?.event("tool", "paused", { reason: "repeated_reads", requestNumber: this.requests });
+          this.update("status", "The same two reads repeated three times without new information. Send a direction, continue or finish here. Saved work is kept.", "waiting");
+          break;
+        }
+        if (checkOnly && (maximum === "none" || this.requests < maximum)) {
+          this.checkedResponse = true;
+          this.state = "paused";
+          this.update("status", "Response checked. The next step needs a new API request. Completed work is kept.", "waiting");
+          break;
+        }
         if (maximum !== "none" && this.requests === maximum) { this.state = "paused"; this.update("status", "The request limit was reached. Work and the answer are kept. Choose a higher total limit or no request-count limit, then continue this task."); }
       }
       if (this.state === "running") { this.state = this.stopped || !this.options.current() ? "stopped" : maximum !== "none" && this.requests >= maximum ? "paused" : "completed"; if (this.state === "paused") this.update("status", "The API request limit was reached. Increase the total limit to continue with the saved task context.", "waiting"); }
     } catch (error) {
       const sessionCanContinue = !this.stopped && this.options.current();
       if (this.pendingResponse && sessionCanContinue) {
-        this.pauseForResponse("OpenAI accepted this request. Choose Continue to check its result with the original key.");
+        this.pauseForResponse("OpenAI accepted this request. Choose Check response to check its result with the original key.");
         return;
       }
       this.pausedForInput = sessionCanContinue && error instanceof InputBudgetError && error.retryable;
@@ -526,19 +562,19 @@ export class AgentTask {
       this.state = paused ? "paused" : this.stopped ? "stopped" : "failed";
       const message = error instanceof Error ? error.message : "The task could not finish. No retry was made.";
       if (this.pausedForInput) this.update("status", message + (this.waitingForAppReturn ?
-        " The input check will continue when Obsidian is visible and online." : " Choose Continue to retry the input check."), "waiting");
+        " The input check will continue when Obsidian is visible and online." : " Choose Check input & continue to retry the input check."), "waiting");
       else if (this.pausedForServer || this.pausedForConnection) {
         const limit = maximum !== "none" && this.requests >= maximum ? " Increase the total request limit first." : "";
         const hosted = this.unconfirmedHostedUsage && this.onlineMaximum !== "none" ?
           " Hosted tools are paused because earlier usage could not be confirmed." : "";
         if (this.pausedForServer) {
-          this.update("status", `${message}${limit} Wait a moment, then choose Continue to retry this step. Earlier results are kept. The new request may incur charges.${hosted}`, "waiting");
+          this.update("status", `${message}${limit} Wait a moment, then choose Send new request to retry this step. Earlier results are kept. The new request may incur charges.${hosted}`, "waiting");
         } else if (connection?.deliveryUnconfirmed) {
-          const route = connection.nativeOnContinue ? " Continue will use Obsidian HTTP." : "";
-          this.update("status", `${message} Keep Obsidian visible.${limit} Choose Continue to send a new request from the last confirmed step.${route} Completed work is kept.${hosted}`, "waiting");
+          const route = connection.nativeOnContinue ? " The new request will use Obsidian HTTP." : "";
+          this.update("status", `${message} Keep Obsidian visible.${limit} Choose Send new request to resume from the last confirmed step.${route} Completed work is kept.${hosted}`, "waiting");
         } else {
-          const guidance = limit ? "Check your connection and increase the total request limit, then choose Continue."
-            : "Check your connection, then choose Continue (the play button).";
+          const guidance = limit ? "Check your connection and increase the total request limit, then choose Send new request."
+            : "Check your connection, then choose Send new request.";
           this.update("status", `${message} ${guidance} Completed work is kept.`, "waiting");
         }
       }
@@ -580,6 +616,7 @@ export class AgentTask {
     this.update("status", `Compacting conversation context · request ${requestNumber}`, "working");
     if (this.stopped || !this.options.current() || this.pauseIfHidden()) return;
     this.requests = requestNumber;
+    this.compactions++;
     this.compactedAboveThreshold = true;
     const info = { action: "standalone", requestBytes, requestNumber, inputTokens, transport: "obsidian_http" as const };
     let response: AiHttpResponse;
@@ -590,12 +627,12 @@ export class AgentTask {
       }));
     } catch (error) {
       if (!this.stopped && this.options.current())
-        this.pauseForCompaction("The compaction response could not be confirmed. Continue retries compaction and may incur charges.", { ...info, ...diagnoseTransport(error) });
+        this.pauseForCompaction("The compaction response could not be confirmed. Retry compaction may incur charges.", { ...info, ...diagnoseTransport(error) });
       return;
     }
     if (response.status < 200 || response.status >= 300) {
       if (this.stopped || !this.options.current()) return;
-      this.pauseForCompaction(`OpenAI returned HTTP ${response.status} during compaction. Choose Continue to retry or Finish here to keep the saved work.`,
+      this.pauseForCompaction(`OpenAI returned HTTP ${response.status} during compaction. Choose Retry compaction or Finish here to keep the saved work.`,
         { ...info, reason: "http", httpStatus: response.status });
       return;
     }
@@ -613,7 +650,7 @@ export class AgentTask {
       this.update("status", "Conversation context compacted.");
     } catch (error) {
       if (this.stopped || !this.options.current()) return;
-      this.pauseForCompaction("The compacted context could not be used. Choose Continue to retry compaction or Finish here to keep the saved work.",
+      this.pauseForCompaction("The compacted context could not be used. Choose Retry compaction or Finish here to keep the saved work.",
         { ...info, reason: "response_invalid", compactionProblem: error instanceof CompactionWindowError ? error.problem : "invalid_window" });
     }
   }
@@ -673,7 +710,8 @@ export class AgentTask {
       const hidden = this.options.appVisible?.() === false, transitions = this.hiddenTransitions;
       try {
         this.inputBudget = await verifyInputBudget(payload, key, () => !this.stopped && this.options.current(),
-          this.options.countTokens, this.inputBudget, this.diagnostics, this.requests + 1);
+          this.options.countTokens ? request => { this.tokenChecks++; return this.options.countTokens!(request); } : undefined,
+          this.inputBudget, this.diagnostics, this.requests + 1);
       } catch (error) {
         if (this.continueWhileAway && error instanceof InputBudgetError && error.transportInterrupted &&
             (hidden || this.hiddenTransitions !== transitions || this.options.appVisible?.() === false))
@@ -693,7 +731,7 @@ export class AgentTask {
       this.checkCompactedSizeAgainst = undefined;
       if (after >= before && after >= AUTO_COMPACT_TOKENS) {
         this.pendingSteers = [...this.sendingSteers, ...this.pendingSteers]; this.sendingSteers = [];
-        this.pauseForCompaction(`The compacted request still needs ${after.toLocaleString()} input tokens. Continue sends this step. Choose Finish here to keep the saved work.`,
+        this.pauseForCompaction(`The compacted request still needs ${after.toLocaleString()} input tokens. Send new request proceeds with this input. Choose Finish here to keep the saved work.`,
           { inputTokens: after, compactionProblem: "input_not_reduced" });
         return null;
       }
@@ -826,6 +864,7 @@ export class AgentTask {
         let http = await observeHttp(this.diagnostics, "response_cancel", info, job.cancel,
           status => status >= 200 && status < 300 || status === 400 || status === 409);
         if ((http.status === 400 || http.status === 409) && (this.options.preserve?.() ?? this.options.current())) {
+          this.lookups++;
           http = await observeHttp(this.diagnostics, "response_lookup", { ...info, action: "stop" },
             () => job.checkStatus(AbortSignal.timeout(10000)));
         }
@@ -855,7 +894,7 @@ export class AgentTask {
     catch {
       if (!active()) return null;
       this.diagnostics?.event("conversation_save", "failed", { reason: "storage", requestNumber: job.number });
-      return this.pauseForResponse("Keep this session open. The response ID could not be saved on this device. Choose Continue to check the accepted request.");
+      return this.pauseForResponse("Keep this session open. The response ID could not be saved on this device. Choose Check response to check the accepted request.");
     }
     if (!active()) return null;
     const abort = new AbortController();
@@ -871,13 +910,14 @@ export class AgentTask {
         if (abort.signal.aborted) return this.pauseLookupForAppReturn();
         if (this.pauseIfHidden()) return null;
         let http: AiHttpResponse;
+        if (!job.ready) this.lookups++;
         try { http = job.ready ?? await observeHttp(this.diagnostics, "response_lookup", info,
           () => access.retrieve(job.id, key, abort.signal, this.continueWhileAway), undefined, () => this.stopped && abort.signal.aborted); }
         catch {
           if (!active()) return null;
           if (this.continueWhileAway && (this.lookupCrossedAppSwitch || this.options.appVisible?.() === false))
             return this.pauseLookupForAppReturn();
-          return this.pauseForResponse("The status check was interrupted. Choose Continue to retrieve the same OpenAI response.");
+          return this.pauseForResponse("The status check was interrupted. Choose Check response to retrieve the same OpenAI response.");
         }
         if (!active()) return null;
         if (http.status === 410) {
@@ -885,14 +925,14 @@ export class AgentTask {
           throw Error("OpenAI could no longer return this response. Review the saved work before starting another request.");
         }
         if (http.status === 404)
-          return this.pauseForResponse("OpenAI could not find this response with the current key. It may have expired. Choose Continue to check again or Finish here to keep saved work.");
+          return this.pauseForResponse("OpenAI could not find this response with the current key. It may have expired. Choose Check response to check again or Finish here to keep saved work.");
         if (http.status < 200 || http.status >= 300)
-          return this.pauseForResponse(`OpenAI returned HTTP ${http.status} during lookup. Choose Continue to check the existing response again.`);
+          return this.pauseForResponse(`OpenAI returned HTTP ${http.status} during lookup. Choose Check response to check the existing response again.`);
         let envelope;
         try { envelope = backgroundEnvelope(http.text, job.id); }
         catch {
           this.diagnostics?.event("response_lookup", "unconfirmed", { ...info, reason: "response_invalid" });
-          return this.pauseForResponse("The returned response could not be verified. Choose Continue to check the original response.");
+          return this.pauseForResponse("The returned response could not be verified. Choose Check response to check the original response.");
         }
         if (isBackgroundPending(envelope.status)) { delay = Math.min(10000, Math.max(2000, delay * 2)); continue; }
         if (envelope.status === "cancelled" || envelope.status === "failed") {
@@ -905,7 +945,7 @@ export class AgentTask {
         catch {
           job.ready = undefined;
           this.diagnostics?.event("response_lookup", "unconfirmed", { ...info, reason: "response_invalid" });
-          return this.pauseForResponse("The response content could not be verified. Choose Continue to retrieve the same result again.");
+          return this.pauseForResponse("The response content could not be verified. Choose Check response to retrieve the same result again.");
         }
         job.ready = http;
         if (this.pauseIfHidden()) return null;

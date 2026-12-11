@@ -2,11 +2,11 @@ import type { Component } from "obsidian";
 
 /** Keep the Markdown table and its associations when the columns need more space. */
 export function fitChatTables(result: HTMLElement, rendering: Component): void {
-  const tables = new Map<HTMLElement, number>();
+  const tables = new Map<HTMLElement, { columns: string[]; cells: HTMLTableCellElement[] }>();
   for (const table of Array.from(result.querySelectorAll("table"))) {
     let wrapper = table.parentElement;
     if (!wrapper?.classList.contains("table-wrapper")) {
-      wrapper = result.ownerDocument.createElement("div");
+      wrapper = (wrapper ?? result).createDiv({ cls: "table-wrapper" });
       table.before(wrapper);
       wrapper.append(table);
     }
@@ -25,23 +25,29 @@ export function fitChatTables(result: HTMLElement, rendering: Component): void {
       heading.setAttribute("role", "columnheader");
       heading.scope = "col";
     }
-    for (const row of rows) for (const cell of Array.from(row.cells)) {
-      cell.setAttribute("role", "cell");
-      const label = result.ownerDocument.createElement("span");
-      label.className = "y-ai-cell-label";
-      label.setAttribute("aria-hidden", "true");
-      label.textContent = columns[cell.cellIndex];
-      cell.prepend(label);
-    }
-    tables.set(wrapper, headings.length);
+    const cells = rows.flatMap(row => Array.from(row.cells));
+    for (const cell of cells) cell.setAttribute("role", "cell");
+    tables.set(wrapper, { columns, cells });
   }
   if (!tables.size) return;
   const win = result.ownerDocument.defaultView;
   const fit = () => {
     // Keep about three characters plus padding in each column at the current text size.
     const minimum = Math.max(40, 3 * (parseFloat(win?.getComputedStyle(result).fontSize ?? "") || 16));
-    for (const [wrapper, columns] of tables) {
-      if (wrapper.clientWidth) wrapper.classList.toggle("is-stacked", wrapper.clientWidth < columns * minimum);
+    const changes = Array.from(tables, ([wrapper, data]) => ({ wrapper, data, width: wrapper.clientWidth }));
+    for (const { wrapper, data, width } of changes) {
+      const stacked = width < data.columns.length * minimum;
+      if (!width || wrapper.classList.contains("is-stacked") === stacked) continue;
+      wrapper.classList.toggle("is-stacked", stacked);
+      for (const cell of data.cells) {
+        if (stacked) {
+          // Generated labels stay out of copied text, including partial selections.
+          const label = cell.createSpan({ cls: "y-ai-cell-label", attr: {
+            "aria-hidden": "true", "data-label": data.columns[cell.cellIndex]
+          } });
+          cell.prepend(label);
+        } else cell.querySelector(":scope > .y-ai-cell-label")?.remove();
+      }
     }
   };
   fit();
