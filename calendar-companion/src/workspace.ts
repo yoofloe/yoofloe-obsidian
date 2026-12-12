@@ -1,3 +1,4 @@
+import { readCommands, type SavedAction } from "./smart-actions";
 import { AgentTask, AGENT_INSTRUCTION, type AgentExecutor, type CalendarDraftTool, type SteerStatus } from "./agent-task";
 import { agentFileAt, VaultAgent, type AgentHost, type WorkJournal } from "./vault-agent";
 import type { ReviewDecision, VaultChange, VaultChangeReview } from "./vault-change-review";
@@ -65,6 +66,7 @@ interface PreviousTurn { request: string; answer: string; sourceMode?: SourceMod
 /** One vault-owned controller. Views only subscribe; hiding one never discards paid work. */
 export class AiWorkspace {
   prompt = "";
+  savedActions: SavedAction[] = [];
   library = readLibrary(null);
   autoCompact = true;
   recoverResponses = false;
@@ -368,6 +370,7 @@ export class AiWorkspace {
       if (raw !== null && raw !== undefined && (typeof raw !== "object" || Array.isArray(raw))) throw Error("Invalid saved workspace");
       if (raw && typeof raw === "object") {
         const saved = raw as Record<string, unknown>;
+        this.savedActions = readCommands(saved.savedActions);
         this.followUpDefault = followUpMode(saved.followUpDefault);
         this.autoCompact = saved.autoCompact !== false;
         this.autoScrollChat = saved.autoScrollChat !== false;
@@ -1238,6 +1241,49 @@ export class AiWorkspace {
       if (this.message === saveError) this.message = "";
     } catch { this.message = saveError; }
     finally { this.modelSaving = false; this.changed(); }
+  }
+  toolPolicy(path: string | null): TaskPolicy {
+    return { ...this.policy(), sourcePath: path };
+  }
+  toolHost(current: () => boolean): AgentHost { return this.options.host(current); }
+  async useTool<T>(action: (services: Pick<typeof this.options, "preferences" | "transport">) => Promise<T>): Promise<T> {
+    if (!this.current || this.settingsLocked || this.modelSaving || this.followUpSaving || this.options.gate.busy || this.agent?.pendingTrash.length)
+      throw Error("Finish the current task and review pending changes first.");
+    this.busy = this.options.gate.busy = true;
+    try {
+      this.changed("progress");
+      return await action(this.options);
+    } finally {
+      this.busy = this.options.gate.busy = false;
+      this.changed();
+    }
+  }
+  async recordToolChanges(agent: VaultAgent): Promise<void> {
+    for (const journal of agent.journals) this.rememberJournal(journal);
+    this.preview = "";
+    let changed = false;
+    for (const op of agent.operations) {
+      if (op.status !== "done" || op.kind !== "rename" || !op.target) continue;
+      if (this.source?.path === op.path) { this.source.path = op.target; changed = true; }
+      if (this.reference?.path === op.path) {
+        this.reference = { ...this.reference, path: op.target, needsReview: true };
+        this.referenceEpoch++;
+        changed = true;
+      }
+    }
+    if (changed && this.current) await this.persist().catch(() => {
+      this.message = "Saved the move. Check the connected note before continuing.";
+    });
+  }
+  async saveActions(next: SavedAction[]): Promise<void> {
+    await this.useTool(async () => {
+      const previous = this.savedActions;
+      const checked = readCommands(next);
+      if (checked.length !== next.length) throw Error("Check command names, length and private information.");
+      this.savedActions = checked;
+      try { await this.persist(); }
+      catch { this.savedActions = previous; throw Error("Commands could not be saved."); }
+    });
   }
   private policy(): TaskPolicy {
     const folder = this.outputFolder.trim().replace(/\/$/, ""), excluded = this.excluded.split("\n").map(s => s.trim()).filter(Boolean);
@@ -2217,7 +2263,7 @@ export class AiWorkspace {
   async persist(deleteId?: string, autoScrollPreference?: boolean): Promise<void> {
     if (!this.ready) await this.initialize();
     if (this.restoreFailed) throw Error("Saved work could not be read. The original work record was preserved.");
-    const value = { ...this.conversationState(), mode: this.mode, readScope: this.readScope, writeScope: this.writeScope, reviewEdits: this.reviewEdits,
+    const value = { ...this.conversationState(), savedActions: this.savedActions, mode: this.mode, readScope: this.readScope, writeScope: this.writeScope, reviewEdits: this.reviewEdits,
       excluded: this.excluded, maximum: this.maximum, sourceMode: this.sourceMode, onlineMaximum: this.onlineMaximum,
       followUpDefault: this.followUpDefault, autoCompact: this.autoCompact, conversationLibrary: this.library,
       ...(this.customOnlineMaximum !== null ? { customOnlineMaximum: this.customOnlineMaximum } : {}),

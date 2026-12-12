@@ -21,7 +21,7 @@ function textPreview(parent: HTMLElement, heading: string, body: string, other =
   });
 }
 
-function showChange(parent: HTMLElement, change: VaultChange, index: number): void {
+export function showChange(parent: HTMLElement, change: VaultChange, index: number): void {
   const item = parent.createEl("details", { cls: "y-ai-review-item" });
   item.createEl("summary", { text: `${labels[change.kind]} · ${change.path}` });
   const show = () => {

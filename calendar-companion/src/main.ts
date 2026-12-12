@@ -1,3 +1,4 @@
+import { NoteToolsModal, type ToolMode } from "./tools-view";
 import { openDesktopResponse } from "./desktop-responses";
 import { App, FileSystemAdapter, MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, TFolder, apiVersion, requestUrl, requireApiVersion, type SettingDefinitionRender } from "obsidian";
 import { ACTION, INBOX } from "./protocol";
@@ -36,6 +37,7 @@ const STORE_URL = "https://play.google.com/store/apps/details?id=com.yoofloe.cal
 /** Plugin ID, local secret binding and the Calendar v2/v3 callback stay stable. No startup network requests. */
 export default class YoofloeAiPlugin extends Plugin {
   private live = true;
+  private toolsModal?: NoteToolsModal;
   private ai: AiContext | null = null;
   private work: AiWorkspace | null = null;
   private aiSettings: AiSettingsModal | null = null;
@@ -50,12 +52,20 @@ export default class YoofloeAiPlugin extends Plugin {
   private actions = new Map<MarkdownView, { button: HTMLElement; document: Document; stopSelection: () => void }>();
   onload(): void {
     this.addSettingTab(new YoofloeSettings(this.app, this));
-    this.registerView(AI_VIEW, leaf => new YoofloeAiView(leaf, this.workspace(), { settings: () => this.openAiSettings(), chooseNote: () => { void this.chooseNote(); }, hide: () => { leaf.detach(); } }));
+    this.registerView(AI_VIEW, leaf => new YoofloeAiView(leaf, this.workspace(), { tools: () => this.openTools(undefined, undefined, true), settings: () => this.openAiSettings(), chooseNote: () => { void this.chooseNote(); }, hide: () => { leaf.detach(); } }));
     for (const type of ["yoofloe-ai-writer", "yoofloe-capture"]) this.registerView(type, leaf => new LegacyYoofloeView(leaf, type, () => this.openWorkspace()));
     this.addCommand({ id: "note-ai", name: "Open", icon: "sparkles", callback: () => this.openWorkspace() });
+    this.addCommand({ id: "note-tools", name: "Open note tools", icon: "wand-sparkles", callback: () => this.openTools() });
+    const shortcuts = [
+      ["polish", "Improve writing"], ["custom", "Run a saved command"], ["related", "Find related notes"],
+      ["search", "Search with sources"], ["tasks", "Extract tasks"], ["cards", "Study flashcards"],
+      ["inbox", "Organize inbox"], ["report", "Prepare activity report"], ["canvas", "Create a concept canvas"]
+    ] as const;
+    for (const [mode, name] of shortcuts) this.addCommand({ id: "tool-" + mode, name, callback: () => this.openTools(undefined, mode) });
     this.addRibbonIcon("sparkles", "Yoofloe", () => this.openWorkspace());
     if (this.app.workspace) {
       this.registerEvent(this.app.workspace.on("editor-menu", (menu, _editor, info) => {
+        if (info instanceof MarkdownView) menu.addItem(item => item.setTitle("Note tools").setIcon("wand-sparkles").onClick(() => this.openTools(info)));
         if (info instanceof MarkdownView) menu.addItem(item => item.setTitle("Yoofloe").setIcon("sparkles").onClick(() => this.openWorkspace(info)));
       }));
       this.registerEvent(this.app.workspace.on("file-menu", (menu, file, _source, leaf) => {
@@ -192,6 +202,42 @@ export default class YoofloeAiPlugin extends Plugin {
       const button = previous?.button ?? view.addAction("sparkles", "Yoofloe", () => this.openWorkspace(view));
       this.actions.set(view, { button, document: doc, stopSelection: this.watchOpenReference(view) });
     }
+  }
+  private openTools(view?: MarkdownView, mode?: ToolMode, attached = false): void {
+    void this.showTools(view, mode, attached).catch((error: unknown) =>
+      new Notice(error instanceof Error ? error.message : "The note tools could not open."));
+  }
+  private async showTools(view?: MarkdownView, mode?: ToolMode, attached = false): Promise<void> {
+    if (!this.live) return;
+    if (this.toolsModal) {
+      if (!view && !mode) { this.toolsModal.resume(); return; }
+      this.toolsModal.discard();
+    }
+    const editor = attached ? null : view ?? this.app.workspace.getActiveViewOfType(MarkdownView);
+    const captured = editor ? this.capture(editor) : null;
+    if (editor && !captured) throw Error("Choose a supported Markdown note.");
+    const selectionText = captured?.selection && editor ? editor.editor.getValue() : null;
+    const work = this.workspace();
+    await work.initialize();
+    if (!this.live || !work.current || this.toolsModal) return;
+    if (work.settingsLocked || work.modelSaving) throw Error("Finish the current task before opening note tools.");
+    const path = captured?.path ?? work.source?.path ?? null;
+    let reference = !editor && work.reference?.path === path && !work.reference.wholeNote ? work.reference : null;
+    if (captured?.selection && selectionText !== null) {
+      reference = await captureSelectionReference(captured.path, selectionText, captured.selection.from, captured.selection.to);
+    } else if (captured?.quote && editor?.file) {
+      const body = await this.app.vault.cachedRead(editor.file);
+      const at = body.indexOf(captured.quote);
+      const unique = at >= 0 && body.lastIndexOf(captured.quote) === at;
+      reference = await captureSelectionReference(captured.path, body, unique ? at : 0,
+        unique ? at + captured.quote.length : body.length, captured.quote);
+    }
+    if (!this.live || !work.current || this.toolsModal || editor && editor.file?.path !== path) return;
+    const modal = new NoteToolsModal(this.app, work, path, reference, () => {
+      if (this.toolsModal === modal) this.toolsModal = undefined;
+    }, mode);
+    this.toolsModal = modal;
+    modal.open();
   }
   openWorkspace(sourceView?: MarkdownView): void {
     void this.showWorkspace(sourceView).catch(() => new Notice("Yoofloe could not open. Existing notes and saved work are kept."));
@@ -479,7 +525,7 @@ export default class YoofloeAiPlugin extends Plugin {
       });
     this.manual.open();
   }
-  onunload(): void { this.live = false; this.work?.dispose(); this.work = null; this.ai?.session.enableForSession(false); this.aiSettings?.close(); this.manual?.close(); this.aiSettings = null; this.manual = null; this.ai = null; }
+  onunload(): void { this.live = false; this.toolsModal?.discard(); this.work?.dispose(); this.work = null; this.ai?.session.enableForSession(false); this.aiSettings?.close(); this.manual?.close(); this.aiSettings = null; this.manual = null; this.ai = null; }
 }
 interface SettingsRow {
   name: string; desc: string; aliases?: string[]; heading?: boolean; render?(setting: Setting): void;

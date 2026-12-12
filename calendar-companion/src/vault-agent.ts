@@ -254,6 +254,40 @@ export class VaultAgent {
     else { op.previousHash = beforeHash; op.afterHash = afterHash; op.status = "pending"; }
     await this.host.persist(this.journal); this.guard(); return op;
   }
+  /** Local additions are sanitized before insertion. Do not transform untouched Markdown. */
+  async applyInsertion(file: AgentFile, before: string, after: string, link?: AgentFile): Promise<void> {
+    this.guard();
+    const ref = { file };
+    if (!this.reviewChanges || !this.allowedRef(ref, "read") || !this.allowedRef(ref, "edit"))
+      throw Error("Check the write target in Access.");
+    await this.verifyReviewedNote(ref, before, "edit");
+    await this.review([{ kind: link ? "replace" : "append", path: file.path, before, after }]);
+    await this.verifyReviewedNote(ref, before, "edit");
+    if (link && (!allowedPath(this.policy, link.path, "read") || agentFileAt(this.host, link.path)?.identity !== link.identity))
+      throw new VaultReviewInterrupted("stale");
+    const op = await this.prepareEdit(file, before, await inputDigest(after));
+    this.guard();
+    await this.host.replace(file, before, after);
+    op.status = "done";
+    await this.host.persist(this.journal);
+  }
+
+  /** Bind an exact, locally displayed snapshot. Never exposed as an AI tool. */
+  async bindPreview(file: AgentFile, snapshot: string, range?: { from: number; to: number }): Promise<{ reference: string; version: string }> {
+    this.guard();
+    if (!this.reviewChanges || !allowedPath(this.policy, file.path, "read") || agentFileAt(this.host, file.path)?.identity !== file.identity)
+      throw Error("The note is unavailable for review.");
+    const reference = this.reference(file), ref = this.ref(reference);
+    if (ref.allowedRange && (!range || ref.allowedRange.from !== range.from || ref.allowedRange.to !== range.to))
+      throw Error("The selection has changed.");
+    if (range && (range.from < 0 || range.to <= range.from || range.to > snapshot.length)) throw Error("Invalid selection.");
+    const version = await inputDigest(snapshot);
+    if (await this.read(ref) !== snapshot) throw new VaultReviewInterrupted("stale");
+    ref.version = version;
+    ref.complete = !range;
+    ref.range = ref.allowedRange = range;
+    return { reference, version };
+  }
   async execute(name: string, args: unknown): Promise<unknown> {
     this.guard(); if (!agentTools(this.policy.mode, this.policy.writeScope).some(tool => tool.name === name)) throw Error("That action is not enabled for this task's mode and write target.");
     if (name === "search_notes") {
@@ -509,7 +543,7 @@ export class VaultAgent {
           if (!op.afterHash || hash !== op.afterHash && hash !== op.previousHash) throw Error("Newer edits are kept.");
           this.guard();
           if (op.kind === "create") await this.host.trash(file);
-          else if (op.kind === "rename") { if (agentFileAt(this.host, op.path)) throw Error("The old name is occupied."); await this.host.rename(file, op.path); if (this.policy.sourcePath === op.target) this.policy.sourcePath = op.path; }
+          else if (op.kind === "rename") { if (agentFileAt(this.host, op.path)) throw Error("The old name is occupied."); await this.host.rename(file, op.path, current); if (this.policy.sourcePath === op.target) this.policy.sourcePath = op.path; }
           else { if (original === null) throw Error("No original backup"); await this.host.replace(file, current, original); }
         }
         op.status = "undone"; restored++;
