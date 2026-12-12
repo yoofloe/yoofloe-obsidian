@@ -891,7 +891,24 @@ export class YoofloeAiView extends ItemView {
       steer.createEl("p", { text: note.text, cls: "y-ai-request-text" });
     }
   }
+  private updateWaitBar(bar: HTMLElement): void {
+    const progress = this.work.task?.responseProgress;
+    if (!progress) return;
+    const age = bar.querySelector<HTMLElement>(".y-wait-age");
+    const count = bar.querySelector<HTMLElement>(".y-wait-count");
+    const state = bar.querySelector<HTMLElement>(".y-wait-state");
+    const label = progress.status === "queued" ? "Queued" : "In progress";
+    const time = formatWorkDuration(progress.elapsedMs);
+    const checks = progress.checks === 1 ? "1 check" : progress.checks + " checks";
+    if (state && state.textContent !== label) state.setText(label);
+    if (age && age.textContent !== time) age.setText(time);
+    if (count && count.textContent !== checks) count.setText(checks);
+  }
   private updateElapsed(): void {
+    if (this.work.canCheckLater) {
+      const bar = this.contentEl.querySelector<HTMLElement>(".y-ai-response-wait");
+      if (bar) this.updateWaitBar(bar);
+    }
     const elapsed = this.work.task?.durationMs;
     if (elapsed === undefined) return;
     const duration = this.contentEl.querySelector<HTMLElement>("[data-work-live]");
@@ -1092,8 +1109,11 @@ export class YoofloeAiView extends ItemView {
     const w = this.work;
     const paused = w.canContinue ? w.task : null;
     const trash = !w.settingsLocked ? w.agent?.pendingTrash.length : 0;
-    const id = proposal?.id ?? (paused ? "paused-" + paused.resumeAction.label : trash ? "trash-" + trash : "");
+    const waiting = w.canCheckLater && !proposal ? w.task?.responseProgress : undefined;
+    const id = proposal?.id ?? (waiting ? "response-" + waiting.requestNumber :
+      paused ? "paused-" + paused.resumeAction.label : trash ? "trash-" + trash : "");
     if (bar.dataset.reviewId === id) {
+      if (waiting) this.updateWaitBar(bar);
       const resume = bar.querySelector<HTMLButtonElement>(".y-ai-resume");
       if (resume) resume.disabled = !this.actionReady();
       return;
@@ -1101,13 +1121,34 @@ export class YoofloeAiView extends ItemView {
     bar.dataset.reviewId = id;
     bar.empty();
     bar.hidden = !id;
+    bar.classList.toggle("y-ai-response-wait", !!waiting);
+    bar.classList.toggle("y-ai-response-choice", !proposal && !!paused?.hasPendingResponse);
+    if (waiting) {
+      const task = w.task;
+      const details = bar.createDiv({ cls: "y-wait-details" });
+      const heading = details.createDiv({ cls: "y-wait-heading" });
+      heading.createEl("strong", { cls: "y-wait-state", attr: { role: "status" } });
+      heading.createEl("time", { cls: "y-wait-age" });
+      const meta = details.createDiv({ cls: "y-wait-meta" });
+      meta.createEl("small", { cls: "y-wait-count" });
+      meta.appendText(" · Stop cancels");
+      const later = this.button(bar, "Check later", () => {
+        if (later.isConnected && w.task === task && w.task?.responseProgress?.requestNumber === waiting.requestNumber)
+          w.checkLater();
+      }, false, "y-ai-check-later");
+      setTooltip(later, "Pause local checks. OpenAI may keep working and charging.");
+      this.updateWaitBar(bar);
+      return;
+    }
     if (!proposal && paused) {
       const action = paused.resumeAction;
       bar.createSpan({ text: action.hint });
       this.button(bar, action.label, () => {
         if (bar.isConnected && w.task === paused && w.canResumeWithLimit) void w.continueTask();
       }, !this.actionReady(), "mod-cta y-ai-resume");
-      this.button(bar, "Finish here", () => { if (bar.isConnected && w.task === paused) void w.finishHere(); });
+      this.button(bar, paused.hasPendingResponse ? "Cancel response" : "Finish here", () => {
+        if (bar.isConnected && w.task === paused && w.canContinue) void w.finishHere();
+      });
     } else if (!proposal && trash) {
       bar.createSpan({ text: `${trash} note${trash === 1 ? "" : "s"} pending · nothing moved` });
       this.button(bar, "Review Trash", () => {
@@ -1155,8 +1196,9 @@ export class YoofloeAiView extends ItemView {
     const run = el.querySelector<HTMLButtonElement>(".y-ai-send");
     if (run) {
       const action = w.busy ? w.canStop ? "stop" : w.stopping ? "stopping" : "finishing" : w.canContinue ? "continue" : "send";
-      if (run.dataset.action !== action) {
-        const { label, icon } = COMPOSER_ACTIONS[action];
+      const label = action === "stop" && w.task?.hasPendingResponse ? "Stop and cancel the OpenAI response" : COMPOSER_ACTIONS[action].label;
+      if (run.dataset.action !== action || run.getAttribute("aria-label") !== label) {
+        const { icon } = COMPOSER_ACTIONS[action];
         run.dataset.action = action;
         run.setAttribute("aria-label", label);
         if (action === "send") {
@@ -1480,7 +1522,8 @@ export class YoofloeAiView extends ItemView {
     if (w.canContinue) {
       const pause = scroll.createDiv({ cls: "y-ai-card" }); pause.createEl("strong", { text: `Paused · ${w.task?.requests ?? 0} request(s) used` });
       pause.createEl("p", { text: w.task?.resumeAction.hint, cls: "y-ai-hint" });
-      this.limitControl(pause); this.onlineLimitControl(pause); this.button(pause, "New task", () => void w.newTask(), w.busy);
+      this.limitControl(pause); this.onlineLimitControl(pause);
+      if (!w.task?.hasPendingResponse) this.button(pause, "New task", () => void w.newTask(), w.busy);
     }
     const scope = this.details(primarySettings, "scope", "Permissions");
     this.settingSummary(scope, "Access", w.mode === "ask" ? `Read: ${SCOPE_LABELS[w.readScope]}` : w.readScope === w.writeScope ? SCOPE_LABELS[w.readScope] : `Read: ${SCOPE_LABELS[w.readScope]} · Write: ${WRITE_SCOPE_LABELS[w.writeScope]}`, "sliders-horizontal");

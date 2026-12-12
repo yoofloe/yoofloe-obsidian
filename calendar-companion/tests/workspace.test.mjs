@@ -1462,6 +1462,240 @@ function whenCompleted(work) {
   });
 }
 
+test('thirteen pending Android status checks can still deliver one late answer without resending', { timeout: 5000 }, async t => {
+  const f = recoveryFixture();
+  const started = Date.now();
+  let now = started;
+  t.mock.method(Date, 'now', () => now);
+  const { diagnostics } = diagnosticFixture();
+  t.after(() => diagnostics.dispose());
+  f.options.diagnostics = diagnostics;
+  const pending = deferred(), release = deferred(), samples = [];
+  f.access.wait = async delay => {
+    samples.push(f.work.task.responseProgress);
+    if (f.lookups.length === 13) { pending.resolve(); await release.promise; }
+    now += delay;
+  };
+  f.access.retrieve = async id => {
+    const check = f.lookups.push(id);
+    now += 320;
+    return check <= 13 ? backgroundReply(check < 3 ? 'queued' : 'in_progress')
+      : backgroundReply('completed', backgroundText('The late answer arrived.'));
+  };
+  await f.work.initialize();
+  f.work.setResponseRecovery(true);
+  await f.work.setModel({ model: 'gpt-6.2-sol', effort: 'max' });
+  f.work.maximum = 'none';
+  f.work.setPrompt('Answer after a long wait.');
+  const sending = f.work.run();
+  await pending.promise;
+  assert.equal(f.work.canCheckLater, true);
+  assert.equal(f.work.task.state, 'running');
+  assert.equal(f.work.result, '');
+  assert.equal(f.work.task.requests, 1);
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.posts[0].reasoning.effort, 'max');
+  assert.equal(samples.length, 14);
+  assert(samples.at(-1).elapsedMs > samples[0].elapsedMs);
+  for (const [i, sample] of samples.entries()) {
+    assert.equal(sample.requestNumber, 1);
+    assert.equal(sample.status, i < 3 ? 'queued' : 'in_progress');
+    assert.equal(sample.checks, i);
+    assert(Number.isFinite(sample.elapsedMs) && sample.elapsedMs >= 0);
+    assert(!JSON.stringify(sample).includes(receiptId));
+  }
+  release.resolve();
+  await sending;
+  assert.equal(f.work.task.state, 'completed');
+  assert.equal(f.work.canCheckLater, false);
+  assert.equal(f.work.task.responseProgress, undefined);
+  assert.equal(f.work.result, 'The late answer arrived.');
+  assert.equal(f.work.chat.at(-1).answer, f.work.result);
+  assert.equal(f.saved().backgroundResponseReceipts, undefined);
+  assert.equal(f.posts.length, 1);
+  assert.deepEqual(f.lookups, Array(14).fill(receiptId));
+  assert.deepEqual(f.cancellations, []);
+  const log = await diagnostics.copyReport({ turn: f.work.chat.at(-1).id });
+  const report = exportedReport(log);
+  const statuses = report.events.filter(e => e.stage === 'response_lookup' && e.action === 'status' && e.evidence === 'verified_reply');
+  assert.equal(statuses.length, 15);
+  for (const [i, event] of statuses.entries()) {
+    assert.equal(event.requestNumber, 1);
+    assert.equal(event.count, i);
+    assert.equal(event.outcome, i < 14 ? 'waiting' : 'ok');
+    assert.equal(event.providerStatus, i < 3 ? 'queued' : i < 14 ? 'in_progress' : 'completed');
+    assert.equal(event.remoteConfirmed, true);
+    assert(Number.isFinite(event.elapsedMs) && event.elapsedMs >= 0);
+  }
+  assert.equal(report.automaticRetries, 0);
+  assert.equal(report.manualContinuations, 0);
+  assert.equal(report.lastResponseState.providerStatus, 'completed');
+  assert.equal(report.lastResponseState.elapsedMs, now - started);
+  assert.equal(report.lastFailure, undefined);
+  assert(!log.includes(receiptId) && !log.includes('The late answer arrived.'));
+});
+
+test('Check later stops only the wait and survives app return even when automatic continuation is on', { timeout: 5000 }, async () => {
+  const f = appSwitchFixture(), waiting = deferred();
+  f.access.wait = async (_delay, signal) => {
+    waiting.resolve();
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  };
+  f.access.retrieve = async id => {
+    f.lookups.push(id);
+    return backgroundReply('completed', backgroundText('One saved answer.'));
+  };
+  await f.work.initialize();
+  f.work.setResponseRecovery(true);
+  f.work.setAppSwitchContinuation(true);
+  f.work.maximum = 1;
+  f.work.setPrompt('Check later at the request limit.');
+  assert.equal(f.work.canCheckLater, false);
+  const sending = f.work.run();
+  await waiting.promise;
+  const turn = f.work.chat.at(-1);
+  assert.equal(f.work.canCheckLater, true);
+  f.work.checkLater(); f.work.checkLater();
+  f.show(false); f.show(true);
+  await sending;
+  f.network(true); f.show(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.work.task.waitingForAppReturn, false);
+  assert.equal(f.work.task.state, 'paused');
+  assert.equal(f.work.canCheckLater, false);
+  assert.equal(f.work.canResumeWithLimit, true);
+  assert.equal(f.work.task.resumeAction.label, 'Check response');
+  assert.deepEqual(f.saved().backgroundResponseReceipts, [{ turnId: turn.id, responseId: receiptId, requestNumber: 1 }]);
+  assert.deepEqual(f.lookups, []);
+  assert.deepEqual(f.cancellations, []);
+  await Promise.all([f.work.continueTask(), f.work.continueTask()]);
+  assert.equal(f.work.result, 'One saved answer.');
+  assert.equal(f.work.task.state, 'completed');
+  assert.equal(f.work.chat.at(-1).id, turn.id);
+  assert.equal(f.saved().backgroundResponseReceipts, undefined);
+  assert.deepEqual(f.lookups, [receiptId]);
+  assert.deepEqual(f.cancellations, []);
+  assert.equal(f.posts.length, 1);
+});
+
+test('Check later wins a late tool reply and a fresh check applies it exactly once without a paid follow-up', { timeout: 5000 }, async () => {
+  const f = recoveryFixture(), entered = deferred(), late = deferred();
+  let writes = 0;
+  const create = f.host.create;
+  f.host.create = async (...args) => { writes++; return create(...args); };
+  f.access.retrieve = async id => {
+    if (f.lookups.push(id) === 1) { entered.resolve(); return late.promise; }
+    return backgroundReply('completed', backgroundCreate);
+  };
+  await f.work.initialize();
+  f.work.setResponseRecovery(true);
+  f.work.writeScope = 'new'; f.work.maximum = 'none';
+  f.work.setPrompt('Make one test note.');
+  const sending = f.work.run();
+  await entered.promise;
+  assert.equal(f.work.canCheckLater, true);
+  f.work.checkLater();
+  late.resolve(backgroundReply('completed', backgroundCreate));
+  await sending;
+  assert.equal(f.work.task.state, 'paused');
+  assert.equal(f.work.task.hasPendingResponse, true);
+  assert.equal(writes, 0);
+  assert.equal(f.journals.length, 0);
+  assert.deepEqual(f.cancellations, []);
+  await Promise.all([f.work.continueTask(), f.work.continueTask()]);
+  assert.equal(f.work.task.checkedResponse, true);
+  assert.equal(f.work.task.hasPendingResponse, false);
+  assert.equal(f.work.task.state, 'paused');
+  assert.equal(writes, 1);
+  assert.equal(f.files.get('Recovered.md')?.text, 'Recovered exactly once.');
+  assert.deepEqual(f.lookups, [receiptId, receiptId]);
+  assert.equal(f.saved().backgroundResponseReceipts, undefined);
+  await f.work.finishHere();
+  assert.equal(f.posts.length, 1);
+  assert.deepEqual(f.cancellations, []);
+});
+
+test('Check later during an abortable GET is deliberate and an explicit Stop still takes priority', { timeout: 5000 }, async t => {
+  for (const stop of [false, true]) {
+    const f = appSwitchFixture(), entered = deferred();
+    const { diagnostics } = diagnosticFixture();
+    t.after(() => diagnostics.dispose());
+    f.options.diagnostics = diagnostics;
+    f.access.retrieve = async (id, _key, signal) => {
+      f.lookups.push(id);
+      entered.resolve();
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(Error('Local interruption')), { once: true });
+      });
+    };
+    await f.work.initialize();
+    f.work.setResponseRecovery(true);
+    f.work.setAppSwitchContinuation(true);
+    f.work.setPrompt('Check then decide whether to stop.');
+    const sending = f.work.run();
+    await entered.promise;
+    f.work.checkLater();
+    if (stop) f.work.stop();
+    f.show(false); f.show(true);
+    await sending;
+    assert.equal(f.work.task.state, stop ? 'stopped' : 'paused');
+    assert.equal(f.work.task.waitingForAppReturn, false);
+    assert.equal(f.work.task.hasPendingResponse, !stop);
+    assert.equal(f.work.canCheckLater, false);
+    assert.equal(f.posts.length, 1);
+    assert.deepEqual(f.lookups, [receiptId]);
+    assert.deepEqual(f.cancellations, stop ? [receiptId] : []);
+    assert.equal(f.work.result, '');
+    const report = exportedReport(await diagnostics.copyReport({ turn: f.work.chat.at(-1).id }));
+    assert.equal(report.lastFailure, undefined);
+    assert.equal(report.lastResponseState.providerStatus, stop ? 'cancelled' : 'queued');
+    assert.equal(report.nextAction, stop ? 'review' : 'check_response');
+    if (stop) assert.match(f.work.message, /OpenAI cancelled request 1/);
+    assert(!report.events.some(e => e.stage === 'response_lookup' && e.outcome === 'unconfirmed'));
+    if (!stop) {
+      f.access.retrieve = async () => backgroundReply('completed', backgroundText('Recovered.'));
+      await f.work.continueTask();
+      assert.equal(f.work.result, 'Recovered.');
+      assert.equal(f.posts.length, 1);
+    }
+  }
+});
+
+test('explicit Stop after thirteen pending checks still cancels once and retires only the cancelled receipt', { timeout: 5000 }, async t => {
+  const f = recoveryFixture(), waiting = deferred();
+  const { diagnostics } = diagnosticFixture();
+  t.after(() => diagnostics.dispose());
+  f.options.diagnostics = diagnostics;
+  f.access.wait = async (_delay, signal) => {
+    if (f.lookups.length < 13) return;
+    waiting.resolve();
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  };
+  f.access.retrieve = async id => { f.lookups.push(id); return backgroundReply('in_progress'); };
+  await f.work.initialize();
+  f.work.setResponseRecovery(true);
+  f.work.setPrompt('Wait and then stop.');
+  const sending = f.work.run();
+  await waiting.promise;
+  assert.equal(f.work.task.responseProgress.checks, 13);
+  f.work.stop(); f.work.stop();
+  await sending;
+  assert.equal(f.work.task.state, 'stopped');
+  assert.equal(f.work.canContinue, false);
+  assert.equal(f.work.canCheckLater, false);
+  assert.match(f.work.message, /OpenAI cancelled request 1/);
+  assert.equal(f.saved().backgroundResponseReceipts, undefined);
+  assert.equal(f.work.result, '');
+  assert.equal(f.posts.length, 1);
+  assert.deepEqual(f.lookups, Array(13).fill(receiptId));
+  assert.deepEqual(f.cancellations, [receiptId]);
+  assert.equal(f.files.size, 0);
+  const report = exportedReport(await diagnostics.copyReport({ turn: f.work.chat.at(-1).id }));
+  assert.equal(report.outcome, 'stopped');
+  assert(report.events.some(e => e.stage === 'response_cancel' && e.providerStatus === 'cancelled' && e.remoteConfirmed));
+  assert(!report.events.some(e => e.stage === 'provider_reply' && e.outcome === 'ok'));
+});
+
 test('an opted-in Android task can look up a response, retain permissions and finish a note while hidden', { timeout: 5000 }, async () => {
   const f = appSwitchFixture();
   const began = deferred(), receipt = deferred();

@@ -232,6 +232,12 @@ export class AiWorkspace {
   get hasResult() { return !!this.result || (this.task?.generated.length ?? 0) > 0; }
   get canStop() { return this.busy && this.running && !this.stopRequested; }
   get stopping() { return this.busy && this.stopRequested; }
+  get canCheckLater(): boolean { return this.canStop && !!this.task?.responseProgress; }
+  checkLater(): void {
+    if (!this.canCheckLater) return;
+    this.task?.checkLater();
+    this.changed("progress");
+  }
   get canContinue() { return this.current && !!this.task?.canResume && !!this.agent; }
   get settingsLocked() { return this.switchingConversation || !this.ready || this.restoreFailed || this.busy || this.canContinue || this.addingAttachments || this.savingReviewEdits || this.calendarChanges.busy || this.workspaceCalendar?.busy === true || this.chronoHud?.busy === true || this.workspaceCalendarChanges.busy; }
   get pendingEditReview(): VaultChangeReview | null { return this.editReview?.proposal ?? null; }
@@ -1844,6 +1850,7 @@ export class AiWorkspace {
       this.changed();
       if (task?.state === "stopped" && task.cleanupPending) await this.saveStoppedTask(task);
       else await this.persistResolvedResponse(task);
+      this.showConfirmedCancellation(task);
       diagnostic?.event("conversation_save", "ok");
       if (!paused) {
         const turn = this.chat.find(item => item.id === this.activeChatId);
@@ -1916,8 +1923,11 @@ export class AiWorkspace {
       } else {
         if (http.status < 200 || http.status >= 300) throw Error(`OpenAI returned HTTP ${http.status} during lookup.`);
         const envelope = backgroundEnvelope(http.text, receipt.responseId);
+        diagnostic?.event("response_lookup", isBackgroundPending(envelope.status) ? "waiting" : "ok",
+          { ...info, action: "status", providerStatus: envelope.status, evidence: "verified_reply", remoteConfirmed: true, count: 1 });
         if (isBackgroundPending(envelope.status)) {
-          this.message = "OpenAI is still working. Use Retrieve saved response to check again.";
+          this.message = envelope.status === "queued" ? "OpenAI still has this request in the queue. Use Retrieve saved response to check again." :
+            "OpenAI is still working. Use Retrieve saved response to check again.";
           diagnostic?.finish("waiting", "check_result"); return;
         }
         if (envelope.status === "completed" || envelope.status === "incomplete") {
@@ -2065,6 +2075,7 @@ export class AiWorkspace {
       if (this.activeQueueId) this.setFollowUpStatus(this.activeQueueId, "review");
       this.activeQueueId = null; this.activeAccess = null;
       await this.saveStoppedTask(task);
+      this.showConfirmedCancellation(task);
       const turn = this.chat.find(item => item.id === this.activeChatId);
       if (turn) await this.publishChange(this.activeConversation, [turn]);
       return this.current;
@@ -2072,6 +2083,10 @@ export class AiWorkspace {
       this.message = "The final task state could not be saved locally. Completed work is kept.";
       return false;
     } finally { this.busy = false; this.changed(); }
+  }
+  private showConfirmedCancellation(task: AgentTask | null): void {
+    if (this.current && task && this.task === task && task.cancelledRequest !== undefined)
+      this.message = "OpenAI cancelled request " + task.cancelledRequest + ". No answer can be retrieved for it. Earlier work is kept. Sending again starts a new paid request.";
   }
   private async saveStoppedTask(task: AgentTask): Promise<void> {
     const save = async () => {

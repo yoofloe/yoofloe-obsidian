@@ -120,6 +120,7 @@ export interface DiagnosticReport {
   lastSave?: DiagnosticEvent;
   lastAppliedCompaction?: DiagnosticEvent;
   lastCompactionIssue?: DiagnosticEvent;
+  lastResponseState?: DiagnosticEvent;
   changes: ChangeSummary;
   confirmedWriteSteps?: number;
   automaticRetries: number;
@@ -139,6 +140,11 @@ const emptyChanges = (): ChangeSummary => ({ confirmed: 0, pending: 0, reverted:
 const nextActions = ["wait", "continue", "check_response", "retrieve_response", "return_to_app", "raise_limit", "review", "check_result", "none"] as const;
 const platforms = ["android", "ios", "windows", "macos", "linux", "other"] as const;
 const isIssue = (value: DiagnosticOutcome) => value === "failed" || value === "unconfirmed" || value === "interrupted" || value === "paused";
+const isRecordedIssue = (event: DiagnosticEvent) => isIssue(event.outcome) &&
+  !(event.outcome === "paused" && event.reason === "response_pending");
+const isVerifiedState = (event: DiagnosticEvent) =>
+  (event.stage === "response_lookup" || event.stage === "response_cancel") &&
+  event.evidence === "verified_reply" && event.remoteConfirmed === true && event.providerStatus !== undefined;
 const isActive = (value: DiagnosticOutcome) => value === "started" || value === "waiting";
 function oneOf<T extends string>(choices: readonly T[], value: unknown): T | undefined {
   return typeof value === "string" && choices.includes(value as T) ? value as T : undefined;
@@ -166,7 +172,7 @@ function detail(input: unknown): DiagnosticDetail {
     evidence: oneOf(evidence, v.evidence), errorCode: oneOf(networkErrorCodes, v.errorCode), requestBytes: integer(v.requestBytes),
     dataBytes: integer(v.dataBytes), elapsedMs: integer(v.elapsedMs),
     httpStatus: integer(v.httpStatus, 100, 599), requestNumber: integer(v.requestNumber, 1), attempt: integer(v.attempt, 1),
-    clientId: matching(v.clientId, idPattern), providerId: matching(v.providerId, /^(?:req|resp)_[a-f0-9]{16,80}$/i),
+    clientId: matching(v.clientId, idPattern), providerId: matching(v.providerId, /^req_[a-f0-9]{16,80}$/i),
     count: integer(v.count), inputTokens: integer(v.inputTokens), outputTokens: integer(v.outputTokens), thresholdTokens: integer(v.thresholdTokens),
     compactionProblem: oneOf(compactionProblems, v.compactionProblem), providerStatus: oneOf(backgroundStates, v.providerStatus),
     model: typeof v.model === "string" ? findOpenAiModel(v.model)?.id ?? "custom" : undefined,
@@ -211,6 +217,7 @@ function readReport(input: unknown): DiagnosticReport | null {
     lastResume: readEvent(v.lastResume), lastSave: readEvent(v.lastSave),
     lastAppliedCompaction: selectCheckpoint(v.lastAppliedCompaction, events, event => event.stage === "compaction" && event.outcome === "ok" && event.action === "applied"),
     lastCompactionIssue: selectCheckpoint(v.lastCompactionIssue, events, event => event.stage === "compaction" && isIssue(event.outcome)),
+    lastResponseState: selectCheckpoint(v.lastResponseState, events, isVerifiedState),
     confirmedWriteSteps: integer(v.confirmedWriteSteps),
     changes: { confirmed: integer(changes.confirmed) ?? 0, pending: integer(changes.pending) ?? 0, reverted: integer(changes.reverted) ?? 0 },
     automaticRetries: integer(v.automaticRetries) ?? 0, manualContinuations: integer(v.manualContinuations) ?? 0,
@@ -263,7 +270,8 @@ export class DiagnosticRun {
       if (outcome === "ok" && event.action === "applied") report.lastAppliedCompaction = event;
       if (isIssue(outcome)) report.lastCompactionIssue = event;
     }
-    if (isIssue(outcome)) {
+    if (isVerifiedState(event)) report.lastResponseState = event;
+    if (isRecordedIssue(event)) {
       report.firstFailure ??= event;
       if (stage !== "finish" || !report.lastFailure) report.lastFailure = event;
     }
@@ -465,9 +473,18 @@ export function formatDiagnostics(input: DiagnosticReport, storageUnconfirmed = 
   if (!safe) return "";
   const { conversation: _conversation, turn: _turn, ...report } = safe;
   const events = [...new Map([report.startEvent, report.firstFailure, report.lastFailure, report.lastSuccess, report.lastResume, report.lastSave,
-    report.lastAppliedCompaction, report.lastCompactionIssue, ...report.events]
+    report.lastAppliedCompaction, report.lastCompactionIssue, report.lastResponseState, ...report.events]
     .filter(event => !!event).map(event => [event.sequence, event])).values()].sort((a, b) => a.sequence - b.sequence);
-  const failure = report.lastFailure ?? [...events].reverse().find(event => isIssue(event.outcome));
+  const failure = report.lastFailure && isRecordedIssue(report.lastFailure) ? report.lastFailure : [...events].reverse().find(isRecordedIssue);
+  const state = report.lastResponseState;
+  const responseSummary = state?.providerStatus ? [
+    "Last verified response — OpenAI " + human(state.providerStatus),
+    state.requestNumber && "request " + state.requestNumber,
+    state.count !== undefined && state.count + (state.count === 1 ? " status check" : " status checks"),
+    state.elapsedMs !== undefined && state.elapsedMs + " ms since acceptance",
+  ].filter(Boolean).join(" · ") : undefined;
+  const cancelled = report.outcome === "stopped" && report.nextAction === "review" && state?.providerStatus === "cancelled" &&
+    !events.some(event => event.sequence > state.sequence && event.stage === "model_request");
   const date = (time: number) => new Date(time).toISOString();
   const describe = (event?: DiagnosticEvent) => event ? [human(event.stage), event.action && human(event.action), human(event.outcome),
     event.reason && human(event.reason), event.compactionProblem && human(event.compactionProblem),
@@ -483,13 +500,16 @@ export function formatDiagnostics(input: DiagnosticReport, storageUnconfirmed = 
     "Yoofloe diagnostics",
     human(report.area) + " · " + human(report.outcome) + " · " + date(report.startedAt),
     "Last confirmed step — " + describe(report.lastSuccess),
+    ...(responseSummary ? [responseSummary] : []),
     "Last recorded issue — " + (report.outcome === "interrupted" && !failure ? "App session ended with no final state recorded" : describe(failure)),
     ...(report.lastAppliedCompaction ? ["Last confirmed compaction — " + describe(report.lastAppliedCompaction)] : []),
     ...(report.lastCompactionIssue ? ["Last compaction issue — " + describe(report.lastCompactionIssue)] : []),
     `Recovery entries · ${report.changes.confirmed} confirmed · ${report.changes.pending} unconfirmed · ${report.changes.reverted} reverted`,
     ...(report.confirmedWriteSteps ? ["Confirmed write steps — " + report.confirmedWriteSteps] : []),
     `Recovery · ${report.automaticRetries} automatic retries · ${report.manualContinuations} manual continuations`,
-    "Next action — " + nextLabel[report.nextAction],
+    "Next action — " + (cancelled
+      ? "OpenAI confirmed cancellation. Review saved changes before sending a new request. Work already performed may still incur charges."
+      : nextLabel[report.nextAction]),
   ];
   if (report.omitted) first.push(Math.max(0, report.omitted - (events.length - report.events.length)) + " earlier events omitted from the timeline.");
   if (storageUnconfirmed) first.push("The local diagnostics archive could not be fully verified.");
