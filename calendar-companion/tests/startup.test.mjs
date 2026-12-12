@@ -37,7 +37,11 @@ for(const platform of ['desktop','ios','android-tablet'])for(const declarative o
   assert.equal(definitions.some(d=>d.name.includes('Manual Calendar import')),platform==='android-tablet');
   if(declarative)for(const definition of definitions)definition.render(new Setting());else tabs[0].display();
   if(platform!=='android-tablet')plugin.handler({requestId:'external-untrusted-value'});
-  assert.equal(io,0);assert.equal(commands.length,1);assert.equal(commands[0].id,'note-ai');assert.equal(commands[0].mobileOnly,undefined);
+  assert.equal(io,0);assert.deepEqual(commands.map(c=>c.id),[
+    'note-ai','note-tools','tool-polish','tool-custom','tool-related','tool-search','tool-tasks',
+    'tool-cards','tool-inbox','tool-report','tool-canvas'
+  ]);
+  assert(commands.every(command => typeof command.callback==='function' && command.mobileOnly===undefined));
   assert.deepEqual(ribbons,['Yoofloe']);assert(views.includes('yoofloe-ai'));assert(views.includes('yoofloe-ai-writer'));assert(views.includes('yoofloe-capture'));
   assert(messages.some(text=>text.includes('Yoofloe Calendar is optional')));
   plugin.onunload();assert.equal(io,0);

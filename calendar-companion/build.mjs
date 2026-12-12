@@ -12,7 +12,7 @@ const options = { absWorkingDir: fileURLToPath(new URL('.', import.meta.url)),
   // Keep the Node WebSocket entry behind the desktop-only dynamic import.
   alias: { ws: require.resolve('ws') },
   target: 'es2022', minify: !test, logLevel: 'warning' };
-if (test) options.entryPoints.push('src/change-sections.ts', 'src/task-progress.ts', 'src/chat-tables.ts', 'src/device-records.ts', 'src/conversation-storage.ts', 'src/shared-conversations.ts', 'src/composer-input.ts',
+if (test) options.entryPoints.push('src/discovery.ts', 'src/productivity.ts', 'src/study.ts', 'src/tool-session.ts', 'src/smart-actions.ts', 'src/change-sections.ts', 'src/task-progress.ts', 'src/chat-tables.ts', 'src/device-records.ts', 'src/conversation-storage.ts', 'src/shared-conversations.ts', 'src/composer-input.ts',
   'src/diagnostics.ts', 'src/diagnostic-network.ts', 'src/openai-request.ts', 'src/android-model-stream.ts', 'src/background-response.ts');
 const copyPayload = async () => {
   if (test) return;
@@ -34,6 +34,7 @@ if (process.argv.includes('--watch') && !test) {
     const excluded = (await readdir(new URL('src/', import.meta.url))).filter(name => name.endsWith('.ts') && !included.has('src/' + name));
     const reasons = new Map([
       ['calendar-workspace-file.ts', 'Shared type contract'],
+      ['tool-context.ts', 'Shared note tool interfaces'],
       ['gemini.ts', 'Dormant provider'],
       ['gemini-models.ts', 'Dormant catalog']
     ]);

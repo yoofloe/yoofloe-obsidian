@@ -1,7 +1,13 @@
 # Yoofloe — privacy and data flow
 
-Updated 10 November 2026. Applies to the standalone plugin beginning with 0.7.0.
+Updated 12 December 2026. Applies to the standalone plugin beginning with 0.7.0.
 The plugin ID is `yoofloe`; historical cloud/MCP releases have different behavior.
+
+## Note tools
+
+Search, duplicate detection, link suggestions, practice scoring and local previews run on your device. Note tools can inspect permitted filenames, modification dates, internal link metadata and Markdown, including current editor text. No embedding service or remote index is used. **Send once** sends the displayed instructions and input to OpenAI using the selected model and your API key. The request asks OpenAI not to store the response. Provider retention policies still apply. The plugin does not add other chat messages or web tools to this request.
+
+Saved command names and instructions are part of encrypted workspace settings on this device. Remove a saved command under **My commands**. Written practice answers stay in the practice view. Tool results are temporary until you copy them or confirm a write. Files you create or change, including Canvas files, are subject to your vault sync and backup settings.
 
 ## What leaves the device
 

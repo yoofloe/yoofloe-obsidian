@@ -9,6 +9,24 @@ Requires Obsidian **1.11.5+**. The same implementation runs on desktop and mobil
 The 0.7.0 release was verified in Windows Obsidian and on a physical Android phone;
 iOS and physical tablet verification are not included in that evidence.
 
+## Note tools
+
+Open **Yoofloe: Open note tools** from the command palette, use the wand on the chat toolbar, or choose **Note tools** in the editor menu. In very narrow panes, look under **Conversation actions**. The editor uses the active note or highlighted passage. The chat toolbar uses the connected note. Check the source above the tool before continuing.
+
+- **Write** — improve, shorten, translate, expand, continue or format a passage. Create a compact table, review quality, or fill a template from another permitted note. Save reusable instructions under **My commands**. Saved commands are local to this device and appear first in search.
+- **Connect** — find related and unlinked notes, compare documents, check possible duplicates, revisit older notes or create a linked index. Review each link before adding it. Similar words alone do not prove that two notes are interchangeable.
+- **Search with sources** — search locally, then select up to six excerpts for a grounded question. The numbered sources jump to the relevant lines. Verify each claim in the original passage.
+- **Organize** — preview suggested titles, folders and tags. Review each move or property edit separately. Extract tasks or prepare daily, weekly and monthly reports from selected notes. Periods use the last edit date on this device. Prepare a daily note or inspect unfinished work without a model request.
+- **Study** — create flashcards, multiple-choice and written quizzes, a glossary, or a concept map. Retry missed questions locally. Save material as Markdown or create a new text-only Obsidian Canvas.
+
+### Control and limits
+
+Opening a tool does not send anything to a provider. Review the instructions and input before choosing **Send once**. Each approval starts one paid OpenAI request with your selected model. Tools use a separate foreground request with no chat history, external search, background retrieval or automatic retry. Keep the tool open for its answer. Copy or save results before leaving. An already sent request can incur charges after closing.
+
+All writes in Note tools require a separate confirmation, including when chat edit confirmation is off. **Ask only** does not write. Use **Settings → Access** to choose a read scope and write target. Folder suggestions need an existing destination and appropriate permissions. File moves do not update backlinks automatically. Markdown changes use the existing recovery journal. A Canvas is a separate new file, managed in Obsidian outside chat recovery.
+
+There is no vault scan on startup. A tool can list up to 2,000 permitted notes with a traversal limit of 10,000 entries. Discovery checks at most 32 candidates per page. Organizer previews accept up to eight sources. Note tools read notes up to 1 MiB and limit request data to 48,000 characters, with smaller excerpt limits in some tools. Use the chat workspace for larger documents or multi-step work.
+
 ## Start
 
 1. Install **Yoofloe**, plugin ID `yoofloe`, and open its sparkle workspace.

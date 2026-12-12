@@ -45,7 +45,7 @@ const WORK_STATUS = { running: "Working…", paused: "Paused", completed: "Compl
 const ACTIVITY_ICON = { working: "loader-circle", done: "check", waiting: "clock-3", blocked: "triangle-alert" };
 const ACTIVITY_LABEL = { working: "In progress", done: "Done", waiting: "Waiting", blocked: "Needs attention" };
 const QUEUE_STATUS = { queued: "Queued", "steer-pending": "Waiting to steer", sending: "Sending", review: "Review before sending" };
-type ViewOptions = { settings(): void; chooseNote(): void; hide(): void };
+type ViewOptions = { tools(): void; settings(): void; chooseNote(): void; hide(): void };
 type ViewLayout = "chat" | "settings";
 const nearLatest = (messages: HTMLElement) => messages.scrollHeight - messages.clientHeight - messages.scrollTop <= 8;
 /** One compact, theme-native surface shared by desktop and mobile. No data is read on view construction. */
@@ -274,6 +274,9 @@ export class YoofloeAiView extends ItemView {
         access.querySelector("summary")?.focus({ preventScroll: true });
       });
     }
+    const tools = this.toolbarButton(header, "Note tools", "wand-sparkles");
+    tools.classList.add("y-ai-note-tools");
+    tools.addEventListener("click", () => this.options.tools());
     const fresh = this.toolbarButton(header, "New conversation", "square-pen");
     fresh.classList.add("y-ai-new-conversation");
     fresh.disabled = !w.canSwitchConversation || w.library.conversations.length >= MAX_CONVERSATIONS;
@@ -283,6 +286,7 @@ export class YoofloeAiView extends ItemView {
     more.setAttribute("aria-expanded", "false");
     more.addEventListener("click", () => {
       const menu = new Menu();
+      if (!tools.getClientRects().length) menu.addItem(item => item.setTitle("Note tools").setIcon("wand-sparkles").onClick(() => this.options.tools()));
       if (!this.libraryOpen) menu.addItem(item => item.setTitle("Manage conversations").setIcon("messages-square").onClick(() => {
         this.layout = "chat"; this.libraryOpen = true; this.render();
         this.contentEl.querySelector<HTMLButtonElement>(".y-ai-library-toolbar button")?.focus({ preventScroll: true });
