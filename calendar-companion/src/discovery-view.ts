@@ -118,13 +118,17 @@ export function renderDiscovery(panel: HTMLElement, ctx: ToolContext, mode: Disc
     card.createEl("summary", { text: "Last answer · " + question });
     card.createEl("p", { text: response, cls: "y-discovery-excerpt" });
     const controls = card.createDiv({ cls: "y-tools-row" });
-    button(controls, "Copy answer", async next => {
+    const copy = async (next: number, includeSources: boolean) => {
       const clipboard = panel.ownerDocument.defaultView?.navigator.clipboard;
       if (!clipboard) throw Error("Clipboard unavailable. Select and copy the answer instead.");
-      const references = citations.map(({ hit, label }) => label + " · " + hit.file.path);
-      await clipboard.writeText([question, response, references.join("\n")].join("\n\n"));
-      if (active(next)) ctx.status("Answer and source locations copied.");
-    });
+      const text = includeSources
+        ? [question, response, citations.map(({ hit, label }) => label + " · " + hit.file.path).join("\n")].join("\n\n")
+        : response;
+      await clipboard.writeText(text);
+      if (active(next)) ctx.status(includeSources ? "Question, answer and source paths copied." : "Answer copied.");
+    };
+    button(controls, "Copy answer", next => copy(next, false));
+    button(controls, "Copy question, answer and paths", next => copy(next, true));
     button(controls, "Clear answer", () => { answer.empty(); lastAnswer = undefined; ctx.status("Answer cleared."); });
     const sources = card.createDiv({ cls: "y-tools-list" });
     for (const { hit, label } of citations) {

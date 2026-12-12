@@ -15,7 +15,7 @@ Find a tool by its English name or Korean search terms such as 번역, 내부 �
 
 **Recent drafts** lets you reopen up to four completed writing results from the same chat and note for 30 minutes after generation or the last edit. The list is temporary and is cleared when the plugin unloads. The limit is shared across notes. Save or copy important text. Oversized results and drafts containing detected credentials are excluded. If a source has changed, copy the earlier result instead of editing the original in place.
 
-A new search keeps the previous successful answer collapsed with the original question and numbered sources. **Copy answer** copies the question, answer and source locations. **Clear answer** discards it. Leaving the search tool also discards it.
+A new search keeps the previous successful answer collapsed with the original question and numbered sources. **Copy answer** copies only the answer text. Choose **Copy question, answer and paths** to include the question and vault-relative source locations. **Clear answer** discards it. Leaving the search tool also discards it.
 
 Open **Yoofloe: Open note tools** from the command palette, use the wand on the chat toolbar, or choose **Note tools** in the editor menu. In very narrow panes, look under **Conversation actions**. The editor uses the active note or highlighted passage. The chat toolbar uses the connected note. Check the source above the tool before continuing.
 

@@ -229,6 +229,8 @@ test('last cited answer keeps its original question and locations through anothe
   await search('Something');
   assert.equal(panel.all().filter(e=>e.text==='Last answer · Decision').length,1);
   panel.button('Copy answer').click();await until(()=>!input.disabled);
+  assert.equal(copied,'Based on [1].');
+  panel.button('Copy question, answer and paths').click();await until(()=>!input.disabled);
   assert(copied.includes('Decision')&&copied.includes('Based on [1].')&&copied.includes(target.path));
   assert(!copied.includes('Something'));
   assert.equal(copied,'Decision\n\nBased on [1].\n\n[1] Lines 2–3 · '+target.path);

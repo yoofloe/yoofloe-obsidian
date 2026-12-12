@@ -50,7 +50,7 @@ The plugin's HTTP requests handle Responses, input-token
 counting, uploads, generated-file downloads, transcription and upload cleanup. Base64 represents bytes in
 generated images and Android app transfers.
 
-The copy actions write the selected conversation or draft to the clipboard. The composer accepts clipboard text
+The copy actions write the selected conversation or draft to the clipboard. In Search with sources, **Copy answer** copies only the answer text. **Copy question, answer and paths** also copies the original question and vault-relative source locations. The composer accepts clipboard text
 when you paste into it.
 
 ## Expanded mode and selected files
