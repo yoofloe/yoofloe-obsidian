@@ -6,6 +6,73 @@ import { AgentTask } from '../dist/agent-task.js';
 import { providerFiles } from '../dist/provider-files.js';
 import { diagnosticFixture, environment, exportedReport } from './fixtures/diagnostics.mjs';
 
+test('a background lookup HTTP 200 is not a completion, and pending alone is not a failure', async () => {
+  const { diagnostics } = diagnosticFixture();
+  const run = diagnostics.start('assistant', 'inbox');
+  const base = { requestNumber: 1, transport: 'openai_background', action: 'status' };
+  run.event('response_lookup', 'received', { ...base, evidence: 'http_response', httpStatus: 200, remoteConfirmed: true });
+  assert.doesNotMatch(formatDiagnostics(run.report), /Last verified response/);
+  run.event('response_lookup', 'waiting', { ...base, evidence: 'verified_reply', remoteConfirmed: true,
+    providerStatus: 'queued', count: 0, elapsedMs: 0 });
+  assert.match(formatDiagnostics(run.report), /OpenAI queued · request 1 · 0 status checks · 0 ms since acceptance/);
+  run.event('response_lookup', 'waiting', { ...base, evidence: 'verified_reply', remoteConfirmed: true,
+    providerStatus: 'in_progress', count: 1, elapsedMs: 2364 });
+  run.finish('paused', 'check_response', { reason: 'response_pending', requestNumber: 1 });
+  const copy = await diagnostics.copyReport({ id: run.id });
+  const report = exportedReport(copy);
+  assert.equal(report.firstFailure, undefined);
+  assert.equal(report.lastFailure, undefined);
+  assert.equal(report.nextAction, 'check_response');
+  assert.match(copy, /Last verified response — OpenAI in progress · request 1 · 1 status check · 2364 ms since acceptance/);
+  assert.match(copy, /Last recorded issue — None observed/);
+  run.resume({ requestNumber: 1 });
+  run.event('response_lookup', 'failed', { ...base, reason: 'http', httpStatus: 500 });
+  run.finish('paused', 'check_response', { reason: 'response_pending', requestNumber: 1 });
+  assert.match(formatDiagnostics(run.report), /Last recorded issue — response lookup · status · failed · http · HTTP 500/);
+  assert.equal(run.report.lastFailure.httpStatus, 500);
+  await diagnostics.dispose();
+});
+
+test('verified cancellation after thirteen status checks survives timeline trimming and reload without exposing receipt IDs', async () => {
+  const { diagnostics, storage } = diagnosticFixture();
+  const run = diagnostics.start('assistant', 'inbox');
+  const info = { requestNumber: 1, transport: 'openai_background', evidence: 'verified_reply', remoteConfirmed: true,
+    providerId: 'resp_0123456789abcdef0123456789abcdef', responseId: 'resp_private', text: 'private answer' };
+  run.event('response_lookup', 'waiting', { ...info, action: 'status', providerStatus: 'in_progress', count: 13, elapsedMs: 118330 });
+  run.event('stop', 'started', { reason: 'user_action' });
+  run.event('response_cancel', 'ok', { ...info, action: 'stop', providerStatus: 'cancelled', count: 13, elapsedMs: 124504 });
+  for (let i = 0; i < 145; ++i) run.event('journal_save', 'ok');
+  run.event('conversation_save', 'ok');
+  run.finish('stopped', 'review');
+  await diagnostics.dispose();
+  const reopened = new Diagnostics(storage, environment, () => true);
+  const copy = await reopened.copyReport({ id: run.id });
+  const report = exportedReport(copy);
+  assert.equal(report.lastSuccess.stage, 'conversation_save');
+  assert.equal(report.lastResponseState.providerStatus, 'cancelled');
+  assert.equal(report.events.filter(event => event.stage === 'response_cancel').length, 1);
+  assert.match(copy, /Last verified response — OpenAI cancelled · request 1 · 13 status checks · 124504 ms since acceptance/);
+  assert.match(copy, /Next action — OpenAI confirmed cancellation.*new request.*incur charges/);
+  assert.doesNotMatch(copy, /resp_|private answer/);
+  await reopened.dispose();
+});
+
+test('legacy status events retain evidence but never invent counts or assume a cancellation won a completion race', async () => {
+  const { diagnostics } = diagnosticFixture();
+  const run = diagnostics.start('assistant');
+  run.event('response_cancel', 'skipped', { evidence: 'verified_reply', providerStatus: 'completed', remoteConfirmed: true, requestNumber: 3 });
+  run.finish('stopped', 'retrieve_response');
+  const legacy = structuredClone(run.report);
+  delete legacy.lastResponseState;
+  const copy = formatDiagnostics(legacy);
+  assert.match(copy, /Last verified response — OpenAI completed · request 3\n/);
+  assert.match(copy, /Next action — Use Retrieve saved response/);
+  assert.doesNotMatch(copy, /status checks|confirmed cancellation/);
+  legacy.lastResponseState = { ...legacy.events.at(-1), stage: 'response_cancel', providerStatus: 'cancelled', evidence: 'http_response' };
+  assert.equal(exportedReport(formatDiagnostics(legacy)).lastResponseState.providerStatus, 'completed');
+  await diagnostics.dispose();
+});
+
 test('transport observations keep the available evidence without copying exception or request data', async () => {
   const { diagnostics } = diagnosticFixture();
   const run = diagnostics.start('assistant', 'privateConversation', { model: 'sk-private-model', action: 'send' });

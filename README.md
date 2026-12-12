@@ -64,6 +64,16 @@ The earlier request still counts toward the total and may incur charges. With a 
 Android users can opt in to **Settings → Privacy → Recover interrupted responses** on this device. OpenAI temporarily stores request and response data for retrieval. Once OpenAI returns a response ID, **Check response** retrieves that same response, even at the task’s request limit. This manual check can handle permitted actions from the result. It pauses before a further paid request. Automatic continuation after switching apps still follows your existing choice and limits. The device saves the ID in its encrypted conversation state. After reopening Obsidian, **Retrieve saved response** checks the result for the original message. File actions from a closed session require a new task. [OpenAI background mode](https://developers.openai.com/api/docs/guides/background)
 With response recovery enabled, Android users can also enable **Continue when switching apps** for new tasks. Approved model requests and note actions can continue while Obsidian is still running. After returning to the same vault session, the plugin can automatically continue a safe unsent step or look up an accepted response by ID. Model requests still count toward the task's limit. An uncertain submission or an OpenAI server error needs your review.
 
+### Waiting for a background response
+
+The status bar shows the last verified OpenAI state, time since acceptance and the number of successful status checks. **Queued** means the request is waiting at OpenAI. **In progress** means processing has begun. Several HTTP 200 status checks can belong to a single model request. The answer appears when the final response is available.
+
+- **Check later** pauses checks on this device. The request can still run at OpenAI and incur charges. Returning to the app does not undo a manual pause.
+- **Check response** resumes checking the same response. Do this before the saved response expires. If the result contains permitted note actions, the usual permissions and edit review settings apply.
+- **Stop** while waiting or **Cancel response** while paused requests cancellation. A confirmed cancellation ends that response. Starting again requires a new request.
+
+For long waits, copy the diagnostics to see the last verified state. If speed matters more than depth, consider a lower thinking depth for your next task.
+
 Opening the first note connects it to a conversation that has no note, even when an earlier answer or unsent draft is present.
 Once a note is connected, browsing another note offers **Use opened note** above the conversation; it never silently switches the active task.
 Tap the connected note to see its full path. **Conversation actions → Choose note** opens the note picker, including **Chat without a note**. Choosing a different note keeps the conversation, draft and permission settings.

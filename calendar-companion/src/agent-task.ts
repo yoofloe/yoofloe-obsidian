@@ -4,7 +4,7 @@ import { OPENAI_ENDPOINT, validateOpenAiKey, validateOpenAiOptions } from "./ope
 import { OpenAiConnectionPause, OpenAiServerPause, openAiTransportFailure, requestOpenAiRound } from "./openai-request";
 import { openAiStreamResult } from "./openai-stream";
 import type { AndroidModelStream } from "./android-model-stream";
-import { backgroundEnvelope, isBackgroundPending, type BackgroundAccess } from "./background-response";
+import { backgroundEnvelope, isBackgroundPending, type BackgroundAccess, type ResponseState } from "./background-response";
 import { resolveEffort } from "./effort";
 import { safeOutbound, type WorkMode, type WriteScope } from "./agent-policy";
 import { inputDigest } from "./question-input";
@@ -27,6 +27,9 @@ import { diagnoseTransport, observeHttp } from "./diagnostic-network";
 
 type RoundResult = { reply: AgentReply; trace?: string };
 interface PendingResponse {
+  acceptedAt: number;
+  status: ResponseState;
+  checks: number;
   checkOnly?: boolean;
   id: string; number: number; trace: string; keyBinding: string; recorded: boolean; ready?: AiHttpResponse;
   recording?: Promise<void>;
@@ -117,12 +120,28 @@ export class AgentTask {
   private nativeOnContinue = false;
   private pendingResponse?: PendingResponse;
   private lookupAbort?: AbortController;
+  private deferredLookup?: AbortController;
+  cancelledRequest?: number;
   private lookupCrossedAppSwitch = false;
   private hiddenTransitions = 0;
   private resumeOnAppReturn = false;
   private cancelling?: Promise<void>;
   private preserveResponseOnUnload = false;
   resolvedResponseId?: string;
+  get responseProgress() {
+    const job = this.pendingResponse;
+    if (!job || !this.lookupAbort || this.lookupAbort.signal.aborted || this.stopped || this.state !== "running" ||
+        (job.status !== "queued" && job.status !== "in_progress")) return undefined;
+    return { status: job.status, checks: job.checks, requestNumber: job.number, elapsedMs: Math.max(0, Date.now() - job.acceptedAt) };
+  }
+  checkLater(): void {
+    // Only interrupt this local lookup, after its response receipt is durable.
+    const controller = this.lookupAbort;
+    if (!controller || !this.responseProgress || !this.options.current()) return;
+    this.resumeOnAppReturn = false;
+    this.deferredLookup = controller;
+    controller.abort();
+  }
   get checkingOnly(): boolean { return this.pendingResponse?.checkOnly === true; }
   get hasPendingResponse(): boolean { return !!this.pendingResponse; }
   get hasPendingSteer(): boolean { return this.pendingSteers.length > 0; }
@@ -320,7 +339,7 @@ export class AgentTask {
   async run(input: string, model: AiModelOptions, mode: WorkMode, maximum: RequestLimit, research?: { mode: SourceMode; maximum: RequestLimit }, initialNote?: string | null, context?: { autoCompact: boolean; items: Record<string, unknown>[] }): Promise<void> {
     if (this.busy || this.options.gate.busy || this.pendingResponse || this.cancelling || !this.options.current()) throw Error("Wait for the current task to finish.");
     requestLimit(maximum); validateOpenAiOptions(model); safeOutbound(input);
-    this.resolvedResponseId = undefined; this.preserveResponseOnUnload = false;
+    this.resolvedResponseId = undefined; this.cancelledRequest = undefined; this.preserveResponseOnUnload = false;
     this.directLifetime = this.options.directStream ? new AbortController() : undefined;
     this.model = { ...model }; this.mode = mode; this.lastAction = ""; this.repeats = 0; this.blockedRounds = 0;
     this.sourceMode = effectiveSourceMode(research?.mode ?? "provided", requestText(input)); this.onlineMaximum = requestLimit(research?.maximum ?? 8); this.online = emptyOnlineUsage(); this.sources = []; this.citedSources = []; this.generated = []; this.initialInput = input;
@@ -811,10 +830,11 @@ export class AgentTask {
         const { id, status } = envelope;
         const pending = isBackgroundPending(status);
         this.pendingResponse = { id, number: this.requests, keyBinding, trace, recorded: false,
+          acceptedAt: Date.now(), checks: 0, status,
           ready: pending ? undefined : response, cancel: () => background.cancel(id, key),
           checkStatus: signal => background.retrieve(id, key, signal, this.continueWhileAway) };
         if (this.stopped || !this.options.current()) { this.cancelResponse(); return null; }
-        if (pending) this.update("status", "OpenAI accepted the request. Waiting for its result.", "waiting");
+        this.recordResponseState(this.pendingResponse);
         return await this.retrieveResponse(key, keyBinding, pending);
       }
       let parsedStream = !streamed || response.status < 200 || response.status >= 300;
@@ -834,6 +854,16 @@ export class AgentTask {
     return { reply, trace };
   }
 
+  private recordResponseState(job: PendingResponse): void {
+    this.diagnostics?.event("response_lookup", isBackgroundPending(job.status) ? "waiting" : "ok", {
+      transport: "openai_background", action: "status", evidence: "verified_reply", remoteConfirmed: true,
+      providerStatus: job.status, requestNumber: job.number, count: job.checks, elapsedMs: Math.max(0, Date.now() - job.acceptedAt),
+    });
+  }
+  private showPendingState(job: PendingResponse): void {
+    this.update("status", job.status === "queued" ? "OpenAI queued the request. Waiting for processing to start." :
+      "OpenAI is processing the request. Waiting for the final response.", "waiting");
+  }
   private pauseForResponse(message: string): null {
     this.state = "paused"; this.connectionPauseReason = "response_pending";
     this.diagnostics?.event("response_lookup", "waiting", { reason: "response_pending", requestNumber: this.requests });
@@ -874,7 +904,9 @@ export class AgentTask {
         }
         if (http.status < 200 || http.status >= 300) throw Error("Cancellation is unconfirmed.");
         const { status } = backgroundEnvelope(http.text, job.id);
-        const verified = { ...info, providerStatus: status, evidence: "verified_reply" as const, remoteConfirmed: true };
+        const verified = { ...info, providerStatus: status, evidence: "verified_reply" as const, remoteConfirmed: true,
+          count: job.checks, elapsedMs: Math.max(0, Date.now() - job.acceptedAt) };
+        if (status === "cancelled") this.cancelledRequest = job.number;
         if (status === "cancelled" || status === "failed") this.resolvedResponseId = job.id;
         if (isBackgroundPending(status)) {
           this.diagnostics?.event("response_cancel", "unconfirmed", { ...verified, reason: "response_pending" });
@@ -903,33 +935,44 @@ export class AgentTask {
     if (!active()) return null;
     const abort = new AbortController();
     this.lookupAbort = abort;
+    const deferred = () => this.deferredLookup === abort;
+    const pauseManually = () => {
+      this.resumeOnAppReturn = false;
+      return this.pauseForResponse("Local checks paused. OpenAI may keep working and charging. Choose Check response to retrieve the same result before it expires.");
+    };
     this.lookupCrossedAppSwitch = this.options.appVisible?.() === false;
     let delay = waitFirst ? 2000 : 0;
     const info = { transport: "openai_background" as const, action: "status", requestNumber: job.number };
     try {
+      if (isBackgroundPending(job.status)) this.showPendingState(job);
       while (active()) {
+        if (deferred()) return pauseManually();
         if (this.pauseIfHidden()) return null;
         if (delay && !job.ready) await access.wait(delay, abort.signal, this.continueWhileAway);
         if (!active()) return null;
+        if (deferred()) return pauseManually();
         if (abort.signal.aborted) return this.pauseLookupForAppReturn();
         if (this.pauseIfHidden()) return null;
         let http: AiHttpResponse;
         if (!job.ready) this.lookups++;
         try { http = job.ready ?? await observeHttp(this.diagnostics, "response_lookup", info,
-          () => access.retrieve(job.id, key, abort.signal, this.continueWhileAway), undefined, () => this.stopped && abort.signal.aborted); }
+          () => access.retrieve(job.id, key, abort.signal, this.continueWhileAway), undefined,
+          () => (this.stopped || deferred()) && abort.signal.aborted); }
         catch {
           if (!active()) return null;
+          if (deferred()) return pauseManually();
           if (this.continueWhileAway && (this.lookupCrossedAppSwitch || this.options.appVisible?.() === false))
             return this.pauseLookupForAppReturn();
           return this.pauseForResponse("The status check was interrupted. Choose Check response to retrieve the same OpenAI response.");
         }
         if (!active()) return null;
+        if (deferred()) return pauseManually();
         if (http.status === 410) {
           this.resolvedResponseId = job.id; this.pendingResponse = undefined;
           throw Error("OpenAI could no longer return this response. Review the saved work before starting another request.");
         }
         if (http.status === 404)
-          return this.pauseForResponse("OpenAI could not find this response with the current key. It may have expired. Choose Check response to check again or Finish here to keep saved work.");
+          return this.pauseForResponse("OpenAI could not find this response with the current key. It may have expired. Choose Check response with the original key or Cancel response to end the task.");
         if (http.status < 200 || http.status >= 300)
           return this.pauseForResponse(`OpenAI returned HTTP ${http.status} during lookup. Choose Check response to check the existing response again.`);
         let envelope;
@@ -938,7 +981,17 @@ export class AgentTask {
           this.diagnostics?.event("response_lookup", "unconfirmed", { ...info, reason: "response_invalid" });
           return this.pauseForResponse("The returned response could not be verified. Choose Check response to check the original response.");
         }
-        if (isBackgroundPending(envelope.status)) { delay = Math.min(10000, Math.max(2000, delay * 2)); continue; }
+        const previous = job.status;
+        job.status = envelope.status;
+        if (!job.ready) {
+          job.checks++;
+          this.recordResponseState(job);
+        }
+        if (isBackgroundPending(job.status)) {
+          if (previous !== job.status) this.showPendingState(job);
+          delay = Math.min(10000, Math.max(2000, delay * 2));
+          continue;
+        }
         if (envelope.status === "cancelled" || envelope.status === "failed") {
           this.pendingResponse = undefined; this.resolvedResponseId = job.id;
           this.diagnostics?.event("provider_reply", "failed", { ...info, remoteConfirmed: true });
@@ -959,6 +1012,7 @@ export class AgentTask {
       return null;
     } finally {
       this.lookupAbort = undefined;
+      this.deferredLookup = undefined;
       this.lookupCrossedAppSwitch = false;
     }
   }
