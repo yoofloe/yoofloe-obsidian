@@ -167,7 +167,7 @@ export function renderStudy(panel: HTMLElement, ctx: ToolContext, mode: StudyMod
       if (!current()) return;
       if (ctx.selection !== selected || selected && source !== selected)
         throw Error("The selection changed. Select the passage again.");
-      const text = await ctx.ask(studyInstruction(mode, count, written), studySource(source));
+      const text = await ctx.ask(studyInstruction(mode, count, written), studySource(source), [path]);
       if (!current()) return;
       if (mode === "canvas") {
         const map = parseConcepts(text, count);

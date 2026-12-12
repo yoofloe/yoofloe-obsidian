@@ -228,7 +228,7 @@ export function renderProductivity(panel: HTMLElement, ctx: ToolContext, mode: P
     let partial = scans.some(s => s.partial);
     if (useAi) {
       const prompt = prepareSuggestions(scans, mode);
-      const answer = await ctx.ask(prompt.instruction, prompt.data);
+      const answer = await ctx.ask(prompt.instruction, prompt.data, input.map(file => file.path));
       if (!current()) return;
       ({ proposals, entries } = prompt.parse(answer));
       partial = prompt.partial;

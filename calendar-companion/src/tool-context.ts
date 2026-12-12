@@ -16,7 +16,8 @@ export interface ToolContext {
   files(): ToolFile[];
   read(path: string): Promise<string>;
   open(path: string, line?: number): Promise<void>;
-  ask(instruction: string, data: string): Promise<string>;
+  reviewDigest?(path: string): string | undefined;
+  ask(instruction: string, data: string, sources?: readonly string[], titlesOnly?: boolean): Promise<string>;
   status(message: string): void;
   create(path: string, markdown: string): Promise<void>;
   link(path: string, before: string, target: ToolFile): Promise<void>;

@@ -211,3 +211,41 @@ test('explaining one local recommendation explicitly sends only two bounded exce
   assert(!events.some(e=>e[0]==='link'));
   assert(panel.all().some(e=>e.text.includes('Based on [1].')));
 });
+
+test('last cited answer keeps its original question and locations through another search and can be copied or cleared',async()=>{
+  const {panel,events,files,ctx}=fixture('search');
+  const input=panel.querySelectorAll('input')[0];
+  const search=async term=>{
+    input.value=term; input.dispatchEvent(new Event('input'));
+    panel.button('Find passages').click(); await until(()=>!input.disabled);
+  };
+  const submit=async()=>{
+    const check=panel.querySelectorAll('input')[1];check.checked=true;check.dispatchEvent(new Event('change'));
+    panel.button('Ask AI · 1 selected').click();await until(()=>!input.disabled);
+  };
+  let copied='';
+  panel.ownerDocument={defaultView:{navigator:{clipboard:{writeText:async text=>{copied=text;}}}}};
+  await search('Decision'); await submit();
+  await search('Something');
+  assert.equal(panel.all().filter(e=>e.text==='Last answer · Decision').length,1);
+  panel.button('Copy answer').click();await until(()=>!input.disabled);
+  assert.equal(copied,'Based on [1].');
+  panel.button('Copy question, answer and paths').click();await until(()=>!input.disabled);
+  assert(copied.includes('Decision')&&copied.includes('Based on [1].')&&copied.includes(target.path));
+  assert(!copied.includes('Something'));
+  assert.equal(copied,'Decision\n\nBased on [1].\n\n[1] Lines 2–3 · '+target.path);
+  panel.button('[1] Lines 2–3').click();await until(()=>!input.disabled);
+  assert.deepEqual(events.at(-1),['open',target.path,2]);
+  files.set(target.path,'Replacement body');
+  panel.button('[1] Lines 2–3').click();await until(()=>!input.disabled);
+  assert.equal(events.filter(e=>e[0]==='open').length,1);
+  ctx.ask=async()=>{throw Error('Cancelled.');};
+  await submit();
+  assert(panel.all().some(e=>e.text==='Last answer · Decision'));
+  ctx.ask=async()=> 'Fresh answer';
+  panel.button('Ask AI · 1 selected').click();await until(()=>!input.disabled);
+  assert(!panel.all().some(e=>e.text==='Last answer · Decision'));
+  assert(panel.all().some(e=>e.text==='Last answer · Something'));
+  panel.button('Clear answer').click();await until(()=>!input.disabled);
+  assert(!panel.all().some(e=>e.text==='Fresh answer'));
+});

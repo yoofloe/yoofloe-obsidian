@@ -7,7 +7,9 @@ The plugin ID is `yoofloe`; historical cloud/MCP releases have different behavio
 
 Search, duplicate detection, link suggestions, practice scoring and local previews run on your device. Note tools can inspect permitted filenames, modification dates, internal link metadata and Markdown, including current editor text. No embedding service or remote index is used. **Send once** sends the displayed instructions and input to OpenAI using the selected model and your API key. The request asks OpenAI not to store the response. Provider retention policies still apply. The plugin does not add other chat messages or web tools to this request.
 
-Saved command names and instructions are part of encrypted workspace settings on this device. Remove a saved command under **My commands**. Written practice answers stay in the practice view. Tool results are temporary until you copy them or confirm a write. Files you create or change, including Canvas files, are subject to your vault sync and backup settings.
+Pinned tool IDs, saved command names and instructions are part of encrypted workspace settings on this device. Remove a saved command under **My commands**. Written practice answers stay in the practice view. Tool results are temporary until you copy them or confirm a write. In 0.9.36, up to four completed writing results, their edits and source version references stay in memory for up to 30 minutes after each edit. They are separate from saved chat history and vault sync. You can discard a result or unload the plugin to clear the list. Results already open in the editor remain visible until you leave. Search keeps the last successful answer with the displayed excerpts and citations in that tool only.
+
+After you confirm a request, Yoofloe rechecks the selected sources locally, including unsaved edits. A changed note requires a new preview. Title-only grouping verifies file identities without reading note bodies. Restoring a draft or changing a tool filter does not start a new AI request. Files you create or change, including Canvas files, are subject to your vault sync and backup settings.
 
 ## What leaves the device
 
@@ -48,7 +50,7 @@ The plugin's HTTP requests handle Responses, input-token
 counting, uploads, generated-file downloads, transcription and upload cleanup. Base64 represents bytes in
 generated images and Android app transfers.
 
-The copy actions write the selected conversation or draft to the clipboard. The composer accepts clipboard text
+The copy actions write the selected conversation or draft to the clipboard. In Search with sources, **Copy answer** copies only the answer text. **Copy question, answer and paths** also copies the original question and vault-relative source locations. The composer accepts clipboard text
 when you paste into it.
 
 ## Expanded mode and selected files
