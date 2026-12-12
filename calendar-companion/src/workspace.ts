@@ -1,3 +1,4 @@
+import { readPins, pinLimit, WritingDrafts, type ToolMode } from "./tool-library";
 import { readCommands, type SavedAction } from "./smart-actions";
 import { AgentTask, AGENT_INSTRUCTION, type AgentExecutor, type CalendarDraftTool, type SteerStatus } from "./agent-task";
 import { agentFileAt, VaultAgent, type AgentHost, type WorkJournal } from "./vault-agent";
@@ -67,6 +68,8 @@ interface PreviousTurn { request: string; answer: string; sourceMode?: SourceMod
 export class AiWorkspace {
   prompt = "";
   savedActions: SavedAction[] = [];
+  pinnedTools: ToolMode[] = [];
+  readonly writingDrafts = new WritingDrafts();
   library = readLibrary(null);
   autoCompact = true;
   recoverResponses = false;
@@ -371,6 +374,7 @@ export class AiWorkspace {
       if (raw && typeof raw === "object") {
         const saved = raw as Record<string, unknown>;
         this.savedActions = readCommands(saved.savedActions);
+        this.pinnedTools = readPins(saved.pinnedTools);
         this.followUpDefault = followUpMode(saved.followUpDefault);
         this.autoCompact = saved.autoCompact !== false;
         this.autoScrollChat = saved.autoScrollChat !== false;
@@ -1042,6 +1046,7 @@ export class AiWorkspace {
       ? await this.saveLibrary(next, id)
       : await this.switchAfterDeleting(next, id);
     if (saved) {
+      this.writingDrafts.clear(id);
       this.shareRetry.delete(id);
       this.sessionConversations.delete(id);
       this.libraryMessage = sharedId ? "The conversation was deleted from this device." : "The conversation was deleted.";
@@ -1273,6 +1278,15 @@ export class AiWorkspace {
     }
     if (changed && this.current) await this.persist().catch(() => {
       this.message = "Saved the move. Check the connected note before continuing.";
+    });
+  }
+  async toggleToolPin(mode: ToolMode): Promise<void> {
+    await this.useTool(async () => {
+      const previous = this.pinnedTools;
+      if (!previous.includes(mode) && previous.length >= pinLimit) throw Error("Unpin a tool first. You can pin up to six.");
+      this.pinnedTools = previous.includes(mode) ? previous.filter(id => id !== mode) : readPins([...previous, mode]);
+      try { await this.persist(); }
+      catch { this.pinnedTools = previous; throw Error("The pin could not be saved on this device."); }
     });
   }
   async saveActions(next: SavedAction[]): Promise<void> {
@@ -2263,7 +2277,7 @@ export class AiWorkspace {
   async persist(deleteId?: string, autoScrollPreference?: boolean): Promise<void> {
     if (!this.ready) await this.initialize();
     if (this.restoreFailed) throw Error("Saved work could not be read. The original work record was preserved.");
-    const value = { ...this.conversationState(), savedActions: this.savedActions, mode: this.mode, readScope: this.readScope, writeScope: this.writeScope, reviewEdits: this.reviewEdits,
+    const value = { ...this.conversationState(), savedActions: this.savedActions, pinnedTools: this.pinnedTools, mode: this.mode, readScope: this.readScope, writeScope: this.writeScope, reviewEdits: this.reviewEdits,
       excluded: this.excluded, maximum: this.maximum, sourceMode: this.sourceMode, onlineMaximum: this.onlineMaximum,
       followUpDefault: this.followUpDefault, autoCompact: this.autoCompact, conversationLibrary: this.library,
       ...(this.customOnlineMaximum !== null ? { customOnlineMaximum: this.customOnlineMaximum } : {}),
@@ -2287,5 +2301,5 @@ export class AiWorkspace {
     this.saveQueue = next.catch(() => {});
     return next;
   }
-  dispose(): void { this.alive = false; this.resolveEditReview("skip"); this.task?.dispose(); this.listeners.clear(); void this.calendar?.dispose(); this.calendarChanges.dispose(); this.workspaceCalendar?.dispose(); this.chronoHud?.dispose(); this.workspaceCalendarChanges.dispose(); void this.diagnostics?.dispose(); }
+  dispose(): void { this.writingDrafts.clear(); this.alive = false; this.resolveEditReview("skip"); this.task?.dispose(); this.listeners.clear(); void this.calendar?.dispose(); this.calendarChanges.dispose(); this.workspaceCalendar?.dispose(); this.chronoHud?.dispose(); this.workspaceCalendarChanges.dispose(); void this.diagnostics?.dispose(); }
 }

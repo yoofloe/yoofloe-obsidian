@@ -294,3 +294,132 @@ test('the tool cannot send once its foreground approval is lost while reading a 
   await assert.rejects(f.session().ask('Review','Given data'),/review again/);
   assert.equal(sends,0);
 });
+
+async function reviewFixture() {
+  let sent = 0, onKey = () => {};
+  const f = await fixture({
+    preferences: { read: async () => ({ model: 'gpt-6.3-astra' }), hasKey: async () => true,
+      key: async () => { onKey(); return 'sk-synthetic-agent-key'; }, vaultId: async () => crypto.randomUUID() },
+    transport: async () => {
+      sent++;
+      return { status: 200, text: JSON.stringify({ status: 'completed', output: [
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Approved reply' }] }
+      ] }) };
+    }
+  });
+  const session = f.session();
+  return { ...f, session, sent: () => sent, setKeyHook: fn => { onKey = fn; } };
+}
+
+test('a listed secondary note cannot be replaced between selection and the first body read', async () => {
+  const f = await reviewFixture();
+  f.put(target, 'Chosen note');
+  f.session.files();
+  f.put(target, 'Replacement');
+  let reads = 0;
+  f.host.read = async () => { reads++; return 'Replacement'; };
+  await assert.rejects(f.session.read(target), /moved|replaced/);
+  assert.equal(reads, 0);
+});
+
+test('same-file edits during confirmation or key retrieval invalidate a full-note send and citations', async () => {
+  for (const phase of ['approval', 'key']) {
+    const f = await reviewFixture();
+    const data = await f.session.read(path);
+    const change = () => { f.files.get(path).text = 'Changed unsaved editor text'; };
+    if (phase === 'approval') f.ui.confirm = async () => { change(); return true; };
+    else f.setKeyHook(change);
+    await assert.rejects(f.session.ask('Review', data, [path]), /changed/);
+    await assert.rejects(f.session.open(path, 2), /changed/);
+    assert.equal(f.sent(), 0);
+    assert.equal(f.gate.busy, false);
+  }
+});
+
+test('verification checks only chosen sources and does not infer extra paths from links in their text', async () => {
+  const f = await reviewFixture();
+  f.put(target, 'Unselected');
+  f.session.files();
+  await f.session.read(target);
+  f.files.get(path).text = 'A reference to [[Work/Reviewed]]';
+  const data = await f.session.read(path);
+  const reads = [];
+  const originalRead = f.host.read;
+  f.host.read = async file => { reads.push(file.path); return originalRead(file); };
+  f.ui.confirm = async () => { f.files.delete(target); return true; };
+  assert.equal(await f.session.ask('Summarize', data, [path]), 'Approved reply');
+  assert.deepEqual(reads, [path]);
+  assert.equal(f.sent(), 1);
+});
+
+test('metadata-only approval verifies chosen identities without body reads and rejects over-limit requests', async () => {
+  const f = await reviewFixture();
+  f.put(target, 'Hidden from the index request');
+  f.session.files();
+  f.host.read = async () => assert.fail('Unexpected note body read');
+  await assert.rejects(f.session.ask('Index', 'Text', Array(101).fill(target), true), /smaller/);
+  await assert.rejects(f.session.ask('Summarize', 'Text', Array(9).fill(target)), /smaller/);
+  await assert.rejects(f.session.ask('Summarize', 'Text', [target]), /Read the selected notes/);
+  assert.equal(f.proposals.length, 0);
+  await f.session.ask('Index', '[[Work/Reviewed]]', [target], true);
+  f.ui.confirm = async () => { f.put(target, 'Changed identity'); return true; };
+  await assert.rejects(f.session.ask('Index', '[[Work/Reviewed]]', [target], true), /replaced/);
+  assert.equal(f.sent(), 1);
+});
+
+test('an edit during another source check aborts dispatch and unregisters temporary listeners', async () => {
+  const f = await reviewFixture();
+  f.put(target, 'Second note');
+  const data = await f.session.read(path) + await f.session.read(target);
+  const handlers = new Map();
+  const events = {
+    on: (name, handler) => { handlers.set(name, handler); return name; },
+    offref: name => handlers.delete(name)
+  };
+  Object.assign(f.session.app.vault, events);
+  f.session.app.workspace = events;
+  const read = f.host.read;
+  f.host.read = async file => {
+    if (file.path === target) handlers.get('editor-change')({}, { file: f.files.get(path).identity });
+    return read(file);
+  };
+  await assert.rejects(f.session.ask('Compare', data, [path, target]), /changed/);
+  assert.equal(handlers.size, 0);
+  assert.equal(f.sent(), 0);
+});
+
+test('a background and foreground round trip while awaiting the key consumes the old approval', async () => {
+  const f = await reviewFixture();
+  const data = await f.session.read(path);
+  let revision = 0;
+  f.ui.visible = () => true;
+  f.ui.visibilityRevision = () => revision;
+  f.setKeyHook(() => { revision += 2; });
+  await assert.rejects(f.session.ask('Review', data, [path]), /review again/);
+  assert.equal(f.sent(), 0);
+});
+
+test('template and comparison drafts require both original sources throughout write review',async()=>{
+  for(const operation of ['append','replace'])for(const stage of ['before','during']){
+    const f=await reviewFixture();
+    f.put(target,'Template');
+    const template=f.files.get(target);
+    await f.session.read(path);
+    await f.session.read(target);
+    const dependency={path:target,digest:f.session.reviewDigest(target),identity:template.identity};
+    if(stage==='before')template.text='Newer instructions';
+    else f.ui.confirm=async()=>{template.text='Newer instructions';return true;};
+    await assert.rejects(f.session[operation](path,original,'Proposed edit',dependency),/other note changed/);
+    assert.equal(f.files.get(path).text,original);
+    assert.equal(f.backups.size,0);
+    assert(!f.trace.includes('replace'));
+  }
+});
+test('a write review cannot be used after the app hid and returned',async()=>{
+  const f=await fixture();let revision=1;
+  f.ui.visibilityRevision=()=>revision;
+  f.ui.confirm=async()=>{revision++;return true;};
+  await assert.rejects(f.session().replace(path,original,'Do not apply'),/review again/);
+  assert.equal(f.files.get(path).text,original);
+  assert.equal(f.backups.size,0);
+});
