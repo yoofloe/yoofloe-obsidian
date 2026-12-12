@@ -95,3 +95,23 @@ test('attached-note edits retain common English and Korean placement phrases wit
  for(const request of ['Generate a chart and put its summary in the current note','Save the summary to the attached note','차트를 만들고 현재 노트에 요약을 넣어 줘','현재 문서에 요약을 저장해','현재 노트에 있는 문단에 요약을 넣어 줘'])assert(requestsAttachedNoteEdit(JSON.stringify({request})),request);
  for(const request of ['Generate and save a chart file','Use the note as a source, then save a chart file','현재 노트에서 데이터를 읽고 차트를 파일로 저장해','현재 노트의 데이터로 차트를 만들어 파일로 저장해','현재 노트에 있는 데이터로 차트를 만들어 파일로 저장해','현재 문서에 적힌 데이터로 차트를 만들어 파일에 저장해','Do not edit the note; generate a chart only'])assert(!requestsAttachedNoteEdit(JSON.stringify({request})),request);
 });
+
+test('Astra 6.3 uses Responses tools and compaction without widening the selected source mode',async()=>{
+  const model='gpt-6.3-astra';
+  for(const mode of ['expanded','provided']){
+    const sent=[];
+    const agent=task(async req=>{sent.push(JSON.parse(req.body));return response([message('Done')]);});
+    await agent.run('Review a sample',{model,effort:'max'},'ask',1,{mode,maximum:2},undefined,{autoCompact:true,items:[]});
+    assert.equal(agent.state,'completed',agent.message);assert.equal(sent.length,1);
+    const [body]=sent;
+    assert.equal(body.model,model);
+    assert.equal(body.reasoning.effort,'max');
+    assert.equal(body.context_management[0].type,'compaction');
+    assert.equal(body.store,false);
+    assert.equal(body.tools.some(tool=>tool.type==='web_search'),mode==='expanded');
+    assert(body.tools.some(tool=>tool.type==='code_interpreter'&&tool.container.network_policy.type==='disabled'));
+    assert(body.tools.some(tool=>tool.type==='image_generation'&&tool.complexity==='high'));
+    assert(!body.tools.some(tool=>tool.name==='apply_changes'));
+  }
+  assert.deepEqual(onlineTools('expanded',0,[],model),[]);
+});

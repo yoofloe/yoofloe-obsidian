@@ -100,18 +100,19 @@ test('returning from review preserves the prompt and selected records without an
   assert.equal(field(modal, 'Your request').inputEl.value, 'Keep my draft request'); assert.equal(field(modal, 'Fixture').value, true); assert.equal(f.calls.length, 0); modal.close();
 });
 
-test('model dropdown lists plain names including both Astra presets without an API call', async () => {
+test('model dropdown lists plain names including all Astra presets without an API call', async () => {
   const f = fixture('gpt-6-luna'), { OpenAiSettingsModal } = modals();
   const modal = new OpenAiSettingsModal({}, f.ai, () => {}); modal.open(); await settle();
   const selector = field(modal, 'Model');
-  assert.equal(selector.value, 'gpt-6-luna'); assert.equal(selector.choices.size, 7);
+  assert.equal(selector.value, 'gpt-6-luna'); assert.equal(selector.choices.size, 8);
   assert.equal(selector.choices.get('gpt-6-luna'), 'GPT-6 Luna');
   assert.equal(selector.choices.get('gpt-6.1-terra'), 'GPT-6.1 Terra');
   assert.equal(selector.choices.get('gpt-6.1-sol'), 'GPT-6.1 Sol');
   assert.equal(selector.choices.get('gpt-6.2-sol'), 'GPT-6.2 Sol');
   assert.equal(selector.choices.get('gpt-6-astra'), 'GPT-6 Astra');
   assert.equal(selector.choices.get('gpt-6.2-astra'), 'GPT-6.2 Astra');
-  assert(modal.contentEl.allText().includes('2026-11-17')); assert.equal(f.calls.length, 0);
+  assert.equal(selector.choices.get('gpt-6.3-astra'), 'GPT-6.3 Astra');
+  assert(modal.contentEl.allText().includes('2026-12-12')); assert.equal(f.calls.length, 0);
   assert(modal.contentEl.allText().includes('No plugin output-token cap')); assert(!modal.contentEl.allSettings().some(row => row.name === 'Maximum output tokens'));
   selector.fire('gpt-6.2-astra');
   assert(!modal.contentEl.allText().includes('Higher API cost'));
@@ -119,6 +120,22 @@ test('model dropdown lists plain names including both Astra presets without an A
   selector.fire('gpt-6.1-terra'); button(modal, 'Save').fire(); await settle();
   assert.equal((await f.ai.preferences.read()).model, 'gpt-6.1-terra'); assert.equal(f.ai.session.enabled, false); assert.equal(f.calls.length, 0); modal.close();
 });
+test('Astra 6.3 selection saves and reopens locally with the chosen reasoning effort',async()=>{
+  const f=fixture('gpt-6.2-astra'), { OpenAiSettingsModal }=modals();
+  const open=async()=>{const modal=new OpenAiSettingsModal({},f.ai,()=>{});modal.open();await settle();return modal;};
+  const modal=await open();
+  assert.equal(field(modal,'Model').value,'gpt-6.2-astra');
+  field(modal,'Model').fire('gpt-6.3-astra');
+  const depth=field(modal,'Thinking depth');
+  assert.deepEqual([...depth.choices.keys()],['default','low','medium','high','xhigh','max']);
+  depth.fire('max'); button(modal,'Save').fire(); await settle(); modal.close();
+  const saved=await open();
+  assert.equal(field(saved,'Model').value,'gpt-6.3-astra');
+  assert.equal(field(saved,'Thinking depth').value,'max');
+  assert.equal(f.calls.length,0);
+  saved.close();
+});
+
 test('Custom preserves an existing model ID and its draft when switching presets; examples guide validation', async () => {
   const f = fixture('my-account-model-2026'), { OpenAiSettingsModal } = modals();
   const modal = new OpenAiSettingsModal({}, f.ai, () => {}); modal.open(); await settle();

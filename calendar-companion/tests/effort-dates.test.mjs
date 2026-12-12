@@ -9,7 +9,7 @@ test('thinking depth is model-aware, retains economical defaults and never probe
  assert.equal(resolveEffort('gpt-6-luna'),'none');assert.equal(resolveEffort('gpt-6-astra'),'low');assert.equal(resolveEffort('custom-model'),undefined);
  assert.equal(supportedEfforts('gpt-6-luna').at(-1),'max');assert(!supportedEfforts('gpt-6.1-sol').includes('none'));
  assert.throws(()=>resolveEffort('gpt-6-astra','none'));assert.throws(()=>resolveEffort('custom-model','high'));
- for (const model of ['gpt-6.2-sol', 'gpt-6.2-astra']) {
+ for (const model of ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra']) {
    assert.deepEqual(supportedEfforts(model), ['low', 'medium', 'high', 'xhigh', 'max']);
    assert.equal(resolveEffort(model, 'xhigh'), 'xhigh');
    assert.throws(() => resolveEffort(model, 'none'));

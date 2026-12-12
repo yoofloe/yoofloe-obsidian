@@ -9,6 +9,7 @@ test('local input estimates include Unicode and reserve output space for known m
   const larger=estimateInput({model:'gpt-6.1-sol',input:'한글 😀 '.repeat(1000)});
   assert(larger.estimated>short.estimated);
   assert.equal(short.inputLimit,913808);
+  assert.equal(estimateInput({model:'gpt-6.3-astra',input:'Text'}).inputLimit,913808);
   assert.equal(estimateInput({model:'custom-model',input:'Text'}).inputLimit,null);
 });
 test('files and opaque compaction are counted with the complete request context before generation', async () => {

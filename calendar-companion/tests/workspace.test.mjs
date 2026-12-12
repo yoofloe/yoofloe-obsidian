@@ -2251,3 +2251,14 @@ test('an Android return during a manual response check cannot bill a further req
   assert.equal(f.work.task.checkingOnly,false);
   await f.work.finishHere();
 });
+
+test('the chat model selection preserves compatible effort and never sends an unsupported value to Astra 6.3',async()=>{
+  const f=fixture();await f.work.initialize();
+  await f.work.setModel({model:'gpt-6-luna',effort:'none'});
+  await f.work.setModel({model:'gpt-6.3-astra'});
+  assert.deepEqual(f.work.model,{model:'gpt-6.3-astra',effort:'default'});
+  await f.work.setModel({model:'gpt-6.2-astra',effort:'xhigh'});
+  await f.work.setModel({model:'gpt-6.3-astra'});
+  assert.deepEqual(f.work.model,{model:'gpt-6.3-astra',effort:'xhigh'});
+  assert.equal(f.keyReads(),0);assert.equal(f.calls(),0);
+});
