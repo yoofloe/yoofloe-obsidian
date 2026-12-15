@@ -1,10 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readCommands, writingInstruction, unfinished, todayLabel } from '../dist/smart-actions.js';
+import { readCommands, writingInstruction, unfinished, todayLabel, requestSuggestion } from '../dist/smart-actions.js';
 import { outputPath, safeSelectionBoundary } from '../dist/tool-session.js';
 import { AiWorkspace } from '../dist/workspace.js';
 
 const action={name:'Meeting summary',instruction:'Find decisions and next steps.'};
+test('the local guide preserves a draft and replaces only its own intact framing', () => {
+  for (const [draft, ko] of [['표를 검토해 줘.\n첫 행은 그대로.', true], ['Review this table.\nKeep its headings.', false]]) {
+    const review = requestSuggestion('review', draft, ko);
+    assert(review.includes(draft));
+    assert.equal(requestSuggestion('review', review, ko), review);
+    assert.equal(requestSuggestion('edit', review, ko), requestSuggestion('edit', draft, ko));
+    const revised = review + ' (edited)';
+    assert(requestSuggestion('edit', revised, ko).includes(revised));
+    const sample = requestSuggestion('create', '', ko);
+    assert.equal(requestSuggestion('review', sample, ko), requestSuggestion('review', '', ko));
+  }
+});
 test('named actions are bounded, deduplicated and reject credential patterns',()=>{
   assert.deepEqual(readCommands([action,action,{...action,name:'meeting SUMMARY'},{name:'Key',instruction:'sk-'+'x'.repeat(30)},null]),[action]);
   assert.equal(readCommands(Array.from({length:50},(_,i)=>({...action,name:String(i)}))).length,24);

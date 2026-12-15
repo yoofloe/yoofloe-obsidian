@@ -29,6 +29,7 @@ import { addCopyLogsButton, copyDiagnostics, RecentIssuesModal } from "./diagnos
 import { VaultChangeReviewModal } from "./vault-change-review-modal";
 import { locateReadingPosition, restoredScrollTop, type ReadingPosition } from "./chat-position";
 import { fitChatTables } from "./chat-tables";
+import { showNoteGuide, showRequestGuide, useOpenedNote } from "./note-guide-view";
 
 export const AI_VIEW = "yoofloe-ai";
 const CALENDAR_STORE = "https://play.google.com/store/apps/details?id=com.yoofloe.calendar";
@@ -237,6 +238,31 @@ export class YoofloeAiView extends ItemView {
     toggle?.scrollIntoView({ block: "nearest" });
     toggle?.focus({ preventScroll: true });
   }
+  private showAccess(): void {
+    this.openDetails.add("scope");
+    this.showLayout("settings");
+    const access = this.contentEl.querySelector<HTMLDetailsElement>("details[data-section=scope]");
+    if (!access) return;
+    access.open = true;
+    access.scrollIntoView({ block: "start" });
+    access.querySelector("summary")?.focus({ preventScroll: true });
+  }
+  private readonly guideActions = { access: () => this.showAccess(), choose: () => this.options.chooseNote() };
+  private howToAsk(): void {
+    showRequestGuide(this.app, this.work, this.guideActions, text => {
+      const input = this.contentEl.querySelector<HTMLTextAreaElement>(".y-ai-primary-prompt");
+      if (!input || input.disabled || this.composing || this.showFollowUp || input.value !== this.work.prompt) {
+        new Notice("Return to the main draft and open the guide again.");
+        return;
+      }
+      input.value = text;
+      this.work.setPrompt(text);
+      sizeComposerInput(input);
+      this.refreshComposer();
+      this.saveSoon();
+      input.focus();
+    });
+  }
   private tabId(section: ViewLayout): string { return `${this.settingsId}-tab-${section}`; }
   private viewTabs(parent: HTMLElement, chatId: string): void {
     const group = parent.createDiv({ cls: "y-ai-view-tabs", attr: { role: "tablist", "aria-label": "Workspace views" } });
@@ -264,15 +290,7 @@ export class YoofloeAiView extends ItemView {
       const writable = w.writeScope === "new" ? "AI can change its new notes." : "AI can change existing notes within the permitted scope.";
       const warning = this.toolbarButton(header, `${MODE_LABELS[w.mode]} · ${WRITE_SCOPE_LABELS[w.writeScope]}. ${writable} Open Access settings.`, "triangle-alert");
       warning.classList.add("y-ai-access-warning");
-      warning.addEventListener("click", () => {
-        this.openDetails.add("scope");
-        this.showLayout("settings");
-        const access = this.contentEl.querySelector<HTMLDetailsElement>("details[data-section=scope]");
-        if (!access) return;
-        access.open = true;
-        access.scrollIntoView({ block: "nearest" });
-        access.querySelector("summary")?.focus({ preventScroll: true });
-      });
+      warning.addEventListener("click", () => this.showAccess());
     }
     const tools = this.toolbarButton(header, "Note tools", "wand-sparkles");
     tools.classList.add("y-ai-note-tools");
@@ -295,13 +313,14 @@ export class YoofloeAiView extends ItemView {
         .setDisabled(fresh.disabled).onClick(() => void this.createConversation()));
       menu.addItem(item => item.setTitle("Choose note").setIcon("file-text").setDisabled(w.settingsLocked).onClick(() => this.options.chooseNote()));
       if (!this.settingsExpanded && !this.libraryOpen) {
+        if (!this.showFollowUp) menu.addItem(item => item.setTitle("How to ask").setIcon("circle-help").onClick(() => this.howToAsk()));
         if (w.source?.path && !parent.querySelector(".y-ai-connected-note")?.getClientRects().length) {
           menu.addItem(item => item.setTitle("Connected note").setIcon("info").onClick(() => this.showNoteContext()));
         }
         const candidate = w.nextSource;
         if (candidate && !parent.querySelector(".y-ai-use-opened")?.getClientRects().length) {
           menu.addItem(item => item.setTitle(candidate.selection ? "Use selection" : "Use opened note").setIcon("file-input")
-            .setDisabled(w.settingsLocked).onClick(() => { w.attachNote(candidate); }));
+            .onClick(() => useOpenedNote(this.app, w, candidate, this.guideActions)));
         }
         const budget = this.contentEl.querySelector<HTMLButtonElement>(".y-ai-input-budget");
         if (budget && !budget.getClientRects().length) menu.addItem(item => item.setTitle(budget.textContent || "Input size details")
@@ -341,21 +360,9 @@ export class YoofloeAiView extends ItemView {
     }
   }
   private showNoteContext(): void {
-    const w = this.work, path = w.source?.path;
-    if (!path) { this.options.chooseNote(); return; }
-    const modal = new Modal(this.app);
-    modal.setTitle("Connected note");
-    modal.modalEl.setAttribute("aria-label", "Connected note");
-    modal.contentEl.createEl("p", { cls: "y-ai-note-path", text: path });
-    const candidate = w.nextSource;
-    if (candidate) {
-      modal.contentEl.createEl("strong", { text: "Opened note" });
-      modal.contentEl.createEl("p", { cls: "y-ai-note-path", text: candidate.path });
-    }
-    const actions = modal.contentEl.createDiv({ cls: "modal-button-container" });
-    this.button(actions, "Choose note", () => { modal.close(); this.options.chooseNote(); }, w.settingsLocked);
-    this.button(actions, "Done", () => modal.close());
-    modal.open();
+    const w = this.work;
+    if (!w.source) { this.options.chooseNote(); return; }
+    showNoteGuide(this.app, w, w.source, this.guideActions);
   }
   private chatTools(parent: HTMLElement, messagesId: string): HTMLButtonElement {
     const w = this.work;
@@ -372,14 +379,23 @@ export class YoofloeAiView extends ItemView {
       setIcon(note.createSpan({ attr: { "aria-hidden": "true" } }), "file-text");
       note.createSpan({ cls: "y-ai-note-name", text: title });
       setTooltip(note, path ?? "Choose note");
+      if (path && w.ready && w.current) {
+        const access = w.noteAccess(path);
+        if (access.kind !== "edit") {
+          const label = access.readable ? "Read only" : "Check access";
+          note.createSpan({ cls: "y-ai-note-access", text: label });
+          note.setAttribute("aria-label", `Connected note, ${path}. ${label}. ${access.hint}`);
+        }
+      }
       const candidate = w.nextSource;
       if (candidate) {
         const label = candidate.selection ? "Use selection" : "Use opened note";
-        const use = this.button(row, "", () => w.attachNote(candidate), w.settingsLocked, "y-ai-use-opened");
-        use.setAttribute("aria-label", label);
+        const use = this.button(row, "", () => useOpenedNote(this.app, w, candidate, this.guideActions), false, "y-ai-use-opened");
+        use.setAttribute("aria-label", `${label} · ${candidate.path}`);
+        if (w.noteSwitchBlock) use.addClass("is-locked");
         setIcon(use.createSpan({ cls: "y-ai-use-symbol", attr: { "aria-hidden": "true" } }), candidate.selection ? "text-select" : "file-input");
         use.createSpan({ cls: "y-ai-use-label", text: label });
-        setTooltip(use, w.settingsLocked ? "Finish or stop the current task before changing its note" : `${label} · ${candidate.path}`);
+        setTooltip(use, w.noteSwitchBlock || `${label} · ${candidate.path}`);
       }
       const search = this.toolbarButton(row, "Search conversations", "search");
       search.classList.add("y-ai-search-trigger");
@@ -1531,7 +1547,7 @@ export class YoofloeAiView extends ItemView {
     this.select(scope, "Allowed actions", MODE_LABELS, w.mode, value => { w.mode = value; this.render(); });
     if (w.mode === "all") scope.createEl("p", { text: "All actions still follow the read scope and write target below. They never expand access to other notes.", cls: "y-ai-hint" });
     this.select(scope, "Notes AI can read", SCOPE_LABELS, w.readScope, value => { w.readScope = value; this.render(); });
-    scope.createEl("p", { text: "Access controls note reads and changes. Selected reference excerpts and attachments are additional context.", cls: "y-ai-hint" });
+    scope.createEl("p", { text: `For one note, choose ${SCOPE_LABELS.current}. For several, choose ${SCOPE_LABELS.folder} and check the folder below. Selected excerpts and attachments are additional context.`, cls: "y-ai-hint" });
     if (w.mode !== "ask") {
       this.select(scope, "Write target", WRITE_SCOPE_LABELS, w.writeScope, value => { w.writeScope = value; w.preview = ""; this.render(); });
       scope.createEl("p", { text: w.writeScope === "current" ? w.source ? "Only the attached note can change. Choose New documents to create notes." : "No note attached. Attach a note to edit it, or choose New documents to create notes." : w.writeScope === "new" ? "Create notes in the output folder; read and revise this task's new notes. Existing notes stay unchanged." : "Edit notes inside this scope and create new notes in the output folder. Excluded folders remain protected.", cls: "y-ai-hint" });
@@ -1550,7 +1566,11 @@ export class YoofloeAiView extends ItemView {
     setIcon(folder.createSpan({ cls: "y-ai-folder-icon" }), "folder");
     folder.createSpan({ text: w.outputFolder || "Vault root · /", cls: "y-ai-folder-path" });
     setIcon(folder.createSpan({ cls: "y-ai-folder-icon" }), "chevron-down");
-    scope.createEl("p", { text: w.readScope === "folder" || w.writeScope === "folder" ? "Note folder uses this folder and its subfolders for existing-note access. New files are also saved here. Manual Save attachment is separate." : "This is the destination for permitted new files. The write target controls creation. Manual Save attachment keeps AI permissions unchanged.", cls: "y-ai-hint" });
+    const folderScope = w.readScope === "folder" || w.mode !== "ask" && w.writeScope === "folder";
+    scope.createEl("p", { text: folderScope ? w.outputFolder.trim()
+      ? "Note folder includes this folder and its subfolders. Opening a note elsewhere keeps this boundary in place."
+      : "Vault root includes every folder. Choose a specific folder to limit access. Exclusions still apply."
+      : "New files go here when creation is allowed. Saving an attachment manually keeps AI permissions unchanged.", cls: "y-ai-hint" });
     if (!w.canContinue) { this.limitControl(scope); this.onlineLimitControl(scope); }
     const exclusions = scope.createEl("label", { cls: "y-ai-field" }); exclusions.createSpan({ text: "Excluded folders · one vault path per line" });
     const excluded = exclusions.createEl("textarea", { text: w.excluded, attr: { rows: "2", "aria-label": "Excluded folders" } }); excluded.disabled = w.settingsLocked;
@@ -1682,8 +1702,19 @@ export class YoofloeAiView extends ItemView {
     setIcon(addMessage, "message-square-plus");
     const run = this.button(controls, "", () => { if (w.busy) w.stop(); else { prompt.blur(); void w.run(); } }, false, "y-ai-send");
     this.apiDisclosure(dock);
-    const budget = dock.createEl("button", { text: "Estimating input…", cls: "y-ai-input-budget", attr: { "aria-label": "Input size details" } });
+    const hints = dock.createDiv({ cls: "y-ai-draft-hints" });
+    const budget = hints.createEl("button", { text: "Estimating input…", cls: "y-ai-input-budget", attr: { "aria-label": "Input size details" } });
     budget.type = "button";
+    if (!followUp && !w.calendarDraftActive && w.ready && !w.settingsLocked) {
+      const label = !w.configured ? "Set up OpenAI" : w.limitProblem ? "Check limits" : "How to ask";
+      const help = this.button(hints, label, () => {
+        if (!w.configured) this.options.settings();
+        else if (w.limitProblem) this.showAccess();
+        else this.howToAsk();
+      }, false, "y-ai-how-to-ask");
+      if (!w.limitProblem || !w.configured) help.setAttribute("aria-haspopup", "dialog");
+      if (w.limitProblem && w.configured) setTooltip(help, w.limitProblem);
+    }
     this.scheduleBudget();
     this.refreshComposer();
     prompt.addEventListener("input", () => { w.setPrompt(prompt.value); sizeComposerInput(prompt); run.disabled = !this.actionReady(); this.saveSoon(); });

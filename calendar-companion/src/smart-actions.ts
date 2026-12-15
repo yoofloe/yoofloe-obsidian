@@ -17,6 +17,31 @@ export function readCommands(value: unknown): SavedAction[] {
   return commands;
 }
 
+export type RequestGoal = "review" | "edit" | "create";
+
+/** Format a local, editable suggestion. Do not copy filenames or note text into the prompt. */
+export function requestSuggestion(goal: RequestGoal, draft: string, ko: boolean): string {
+  const examples = ko ? {
+    review: ["현재 노트를 검토해 주세요.", "문맥에 맞지 않는 표현을 찾아 주세요.", "원문은 그대로 두고 위치, 문제점, 수정안을 표로 보여 주세요."],
+    edit: ["현재 노트에서 다음 부분만 수정해 주세요.", "첫 문단을 간결하게 다듬어 주세요.", "나머지 내용과 서식은 유지하고, 변경한 부분을 요약해 주세요."],
+    create: ["새 노트 하나를 만들어 주세요.", "회의 내용을 결정 사항과 후속 작업으로 정리해 주세요.", "기존 문서는 그대로 두고 새 노트의 링크를 알려 주세요."],
+  } : {
+    review: ["Review the connected note.", "Find inconsistent wording.", "Keep the original unchanged. Show the location, issue and suggested fix in a table."],
+    edit: ["Edit only the requested part of the connected note.", "Make the first paragraph more concise.", "Preserve the rest of the text and formatting. Summarize the changes."],
+    create: ["Create one new note.", "Summarize the meeting under Decisions and Next steps.", "Keep existing notes unchanged and return a link to the new note."],
+  };
+  // Only unwrap intact templates. Leave user-edited wording and multiline drafts intact.
+  for (const [prefix, example, suffix] of Object.values(examples)) {
+    if (draft.startsWith(prefix + "\n") && draft.endsWith("\n" + suffix)) {
+      draft = draft.slice(prefix.length + 1, -suffix.length - 1);
+      if (draft === example) draft = "";
+      break;
+    }
+  }
+  const [target, example, constraint] = examples[goal];
+  return [target, draft.trim() ? draft : example, constraint].join("\n");
+}
+
 export const writingTools = {
   polish: ["Improve writing", "Fix grammar and clarity. Preserve meaning, technical terms, facts, names, links and tone."],
   shorten: ["Summarize", "Summarize the main points, decisions and open questions concisely. Use only facts in the text."],

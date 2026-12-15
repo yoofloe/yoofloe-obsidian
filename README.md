@@ -76,6 +76,15 @@ For long waits, copy the diagnostics to see the last verified state. If speed ma
 
 Opening the first note connects it to a conversation that has no note, even when an earlier answer or unsent draft is present.
 Once a note is connected, browsing another note offers **Use opened note** above the conversation; it never silently switches the active task.
+The connected title shows the target for your next message. Earlier replies stay in the conversation.
+If the opened note is outside the working folder, the guide names the boundary and offers **Use Current note**.
+Review the proposed permissions first. Confirming saves the new scope without moving the working folder.
+Ask only and New documents keep their existing limits. Protected and excluded notes stay blocked.
+If you see **Read only** beside a note, select its title to check edit access.
+
+Choose **How to ask** near the input estimate or in the conversation menu. Pick review, edit or create
+to preview a local request template with your own draft and the current access requirements.
+**Use draft** puts the suggestion in the composer for you to edit. Only **Send** starts an AI request.
 Tap the connected note to see its full path. **Conversation actions → Choose note** opens the note picker, including **Chat without a note**. Choosing a different note keeps the conversation, draft and permission settings.
 Running or paused tasks keep their original note.
 
