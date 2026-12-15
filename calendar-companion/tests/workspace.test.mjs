@@ -908,6 +908,176 @@ test('running and paused tasks keep their note; queued first-note connection rem
  const g=fixture();await g.host.create('A.md','A');await g.work.initialize();g.work.maximum=1;g.work.setPrompt('Read');g.options.transport=async()=>response([{type:'function_call',call_id:'read',name:'search_notes',arguments:JSON.stringify({query:'A',limit:1,offset:0})}]);await g.work.run();assert(g.work.canContinue);g.work.bind({path:'A.md'});assert.equal(g.work.source,null);await g.work.finishHere();assert.equal(g.work.source,null);assert.equal(g.work.attachNote(g.work.nextSource),true);
 });
 
+async function outsideFolder() {
+  const f = fixture();
+  await f.host.create('Study/Old.md', 'Old note');
+  await f.host.create('Work.md', 'New note');
+  await f.work.initialize();
+  f.work.bind({ path: 'Study/Old.md' });
+  f.work.readScope = f.work.writeScope = 'folder';
+  f.work.setPrompt('Keep this draft');
+  f.work.bind({ path: 'Work.md' });
+  return f;
+}
+
+test('Use opened note explains the folder boundary and changes the target only on explicit approval', async () => {
+  const f = await outsideFolder(), w = f.work;
+  assert.equal(w.attachNote(w.nextSource), false);
+  assert.match(w.message, /Study/);
+  assert.equal(w.noteAccess(w.nextSource.path).kind, 'read-folder');
+  const choice = w.noteGuide(w.nextSource).choice;
+  assert.equal(w.source.path, 'Study/Old.md');
+  assert.equal(w.readScope, 'folder');
+  assert.equal(w.writeScope, 'folder');
+  assert.equal(f.calls(), 0);
+  assert(choice.apply());
+  assert.equal(w.source.path, 'Work.md');
+  assert.equal(w.nextSource, null);
+  assert.equal(w.readScope, 'current');
+  assert.equal(w.writeScope, 'current');
+  assert.equal(w.outputFolder, 'Study');
+  assert.equal(w.prompt, 'Keep this draft');
+  assert.equal(choice.apply(), false);
+  await w.review();
+  const preview = JSON.parse(w.preview);
+  assert.equal(preview.current_note.text, 'New note');
+  assert.equal(preview.permissions.changes, 'current');
+  assert.equal(preview.permissions.data, 'current');
+  await w.persist();
+  assert.equal(f.saved().source, 'Work.md');
+  assert.equal(f.saved().readScope, 'current');
+  assert.equal(f.saved().writeScope, 'current');
+  assert.equal(f.calls(), 0);
+  assert.equal(f.keyReads(), 0);
+  assert.equal(f.journals.length, 0);
+});
+
+test('after accepting the switch the next model input and reviewed write both target the new note', async () => {
+  const f = await outsideFolder(), w = f.work;
+  await w.setReviewEdits(true);
+  assert(w.noteGuide(w.nextSource).choice.apply());
+  w.maximum = 2;
+  let requests = 0;
+  f.options.transport = async req => {
+    const body = JSON.parse(req.body);
+    if (++requests === 1) {
+      const {current_note:note, permissions} = JSON.parse(body.input[0].content);
+      assert.equal(note.path, 'Work.md');
+      assert.equal(note.text, 'New note');
+      assert.equal(permissions.changes, 'current');
+      assert(!req.body.includes('Old note'));
+      return response([{type:'function_call',name:'apply_changes',call_id:'edit-new-target',
+        arguments:JSON.stringify({changes:[{reference:'N1',version:note.version,action:'replace',markdown:'Reviewed edit'}]})}]);
+    }
+    return response([{type:'message',role:'assistant',content:[{type:'output_text',text:'Edited.'}]}]);
+  };
+  const pending = nextEditReview(w);
+  const done = w.run();
+  const proposal = await Promise.race([pending,done.then(() => null)]);
+  assert(proposal, w.message);
+  assert.equal(proposal.changes[0].path,'Work.md');
+  assert.equal(f.files.get('Work.md').text,'New note');
+  assert(w.decideEditReview(proposal.id,'approve'));
+  await done;
+  assert.equal(requests,2);
+  assert.equal(f.files.get('Work.md').text,'Reviewed edit');
+  assert.equal(f.files.get('Study/Old.md').text,'Old note');
+});
+
+test('the folder guide looks up only its target once on open and once on confirmation', async () => {
+  const f = await outsideFolder(), w = f.work;
+  const lookups = [];
+  f.host.file = path => { lookups.push(path); return f.files.get(path); };
+  f.host.files = () => assert.fail('do not enumerate the vault');
+  f.host.read = () => assert.fail('do not read contents');
+  const { access, choice } = w.noteGuide(w.nextSource);
+  assert.equal(access.kind, 'read-folder');
+  assert.deepEqual(lookups, ['Work.md']);
+  assert(choice.edit);
+  assert(choice.apply());
+  assert.deepEqual(lookups, ['Work.md', 'Work.md']);
+  assert.equal(f.calls(), 0);
+});
+
+test('folder restrictions on editing are separate from reading, including for a connected note', async () => {
+  const { work: w } = await outsideFolder();
+  w.readScope = 'vault';
+  assert(w.attachNote(w.nextSource));
+  assert.equal(w.noteAccess(w.source.path).kind, 'write-folder');
+  assert.equal(w.writeScope, 'folder');
+  assert(w.noteGuide(w.source).choice.apply());
+  assert.equal(w.noteAccess(w.source.path).kind, 'edit');
+  assert.equal(w.readScope, 'current');
+  assert.equal(w.writeScope, 'current');
+  assert.equal(w.outputFolder, 'Study');
+});
+
+test('fixing attached-note access preserves a different pending note, drafts and explicit reference', async () => {
+  const {work:w,host} = await outsideFolder();
+  w.readScope = 'vault';
+  assert(w.attachNote(w.nextSource));
+  await host.create('Study/Another.md','Another');
+  w.bind({path:'Study/Another.md'});
+  const reference = {id:crypto.randomUUID(),path:'Study/Another.md',version:'a'.repeat(64),from:0,to:7,firstLine:1,lastLine:1};
+  assert(w.setReference(reference));
+  const previous = w.reference;
+  assert(w.noteGuide(w.source).choice.apply());
+  assert.equal(w.reference,previous);
+  assert.equal(w.source.path,'Work.md');
+  assert.equal(w.nextSource.path,'Study/Another.md');
+  assert.equal(w.prompt,'Keep this draft');
+});
+
+test('a current-note choice preserves Ask only and New documents restrictions', async () => {
+  for (const [mode, write, kind] of [['ask','folder','ask'], ['edit','new','new']]) {
+    const {work:w} = await outsideFolder();
+    w.mode = mode;
+    w.writeScope = write;
+    assert(w.noteGuide(w.nextSource).choice.apply());
+    assert.equal(w.readScope, 'current');
+    assert.equal(w.writeScope, write);
+    assert.equal(w.mode, mode);
+    assert.equal(w.noteAccess(w.source.path).kind, kind);
+    assert.equal(w.noteGuide(w.source).choice, null);
+  }
+});
+
+test('a stale note choice never overrides exclusions, a changed target, settings or a running task', async () => {
+  for (const change of [
+    f => { f.work.excluded = 'Work.md'; },
+    f => { f.work.bind({path:'Another.md'}); },
+    f => { f.work.writeScope = 'new'; },
+    f => { f.work.busy = true; },
+    f => { f.work.agent = {pendingTrash:[{}]}; },
+    f => { f.files.delete('Work.md'); },
+    f => { f.files.get('Work.md').identity = {}; },
+    f => { f.work.library.active = 'other-chat'; },
+  ]) {
+    const f = await outsideFolder(), w = f.work;
+    const choice = w.noteGuide(w.nextSource).choice;
+    change(f);
+    assert.equal(choice.apply(), false);
+    assert.equal(w.readScope, 'folder');
+    assert.equal(w.source.path, 'Study/Old.md');
+    assert.equal(f.calls(), 0);
+  }
+});
+
+test('excluded or missing notes have no scope shortcut and checking access reads no contents', async () => {
+  const f = await outsideFolder(), w = f.work;
+  f.host.read = () => assert.fail('guide must not read notes');
+  f.host.file = path => f.files.get(path);
+  f.host.files = () => assert.fail('guide must not enumerate the vault');
+  w.excluded = 'Work.md';
+  assert.equal(w.noteAccess(w.nextSource.path).kind, 'protected');
+  assert.equal(w.noteGuide(w.nextSource).choice, null);
+  assert.equal(w.noteAccess('.obsidian/hidden.md').kind, 'protected');
+  w.excluded = '';
+  f.files.delete('Work.md');
+  assert.equal(w.noteAccess(w.nextSource.path).kind, 'missing');
+  assert.equal(w.noteGuide(w.nextSource).choice, null);
+});
+
 test('explicit chat-without-note choice is retained and source selection obeys read exclusions',async()=>{
  const f=fixture();await f.host.create('A.md','A');await f.host.create('Private/B.md','B');await f.work.initialize();f.work.excluded='Private';assert.equal(f.work.attachNote(null),true);
  f.work.bind({path:'A.md'});assert.equal(f.work.source,null);assert.equal(f.work.nextSource.path,'A.md');assert.equal(f.work.autoAttachNote,false);assert.equal(f.work.attachNote({path:'Private/B.md'}),false);

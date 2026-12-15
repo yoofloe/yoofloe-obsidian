@@ -48,6 +48,12 @@ import { diagnoseSync, type SharedConversations, type SharedConversationSummary,
 
 type WorkspaceChange = "state" | "progress";
 export interface WorkspaceSource { path: string; selection?: { from: number; to: number }; selectionVersion?: string; quote?: string }
+type NoteAccess = {
+  kind: "protected" | "missing" | "settings" | "read-folder" | "write-folder" | "ask" | "new" | "edit";
+  readable: boolean;
+  hint: string;
+  identity?: object;
+};
 const sameSource = (a: WorkspaceSource | null, b: WorkspaceSource | null) => a === b || !!a && !!b && a.path === b.path && a.selection?.from === b.selection?.from && a.selection?.to === b.selection?.to && a.selectionVersion === b.selectionVersion;
 export interface WorkspaceStorage {
   load(): Promise<unknown>;
@@ -1135,9 +1141,56 @@ export class AiWorkspace {
     if (sourceChanged && !this.outputFolder && !this.outputFolderChosen) this.outputFolder = source?.path.includes("/") ? source.path.slice(0, source.path.lastIndexOf("/")) : "";
     this.preview = ""; this.changed();
   }
-  private canConnectNote(path: string): boolean {
-    const policy = { ...this.policy(), sourcePath: path };
-    return allowedPath(policy, path, "read") && !!agentFileAt(this.options.host(() => this.current), path);
+  /** Use the request's actual policy. Only look up file metadata, never read note text for a hint. */
+  noteAccess(path: string): NoteAccess { return this.inspectNote(path, false); }
+  private inspectNote(path: string, currentOnly: boolean): NoteAccess {
+    try {
+      const policy = { ...this.policy(), sourcePath: path };
+      if (currentOnly) {
+        policy.readScope = "current";
+        if (policy.mode !== "ask" && policy.writeScope !== "new") policy.writeScope = "current";
+      }
+      if (!validTaskPath(policy, path))
+        return { kind: "protected", readable: false, hint: "This path is protected or excluded. Choose another Markdown note." };
+      const identity = this.current && agentFileAt(this.options.host(() => this.current), path)?.identity;
+      if (!identity)
+        return { kind: "missing", readable: false, hint: "This note is unavailable. Reopen it in Obsidian or choose another note." };
+      if (!allowedPath(policy, path, "read"))
+        return { identity, kind: "read-folder", readable: false, hint: `This note is outside “${policy.folder}”. Reading is limited to that folder and its subfolders.` };
+      if (policy.mode === "ask")
+        return { identity, kind: "ask", readable: true, hint: "Ask only allows answers in chat. To edit, choose Write and edit in Access." };
+      if (policy.writeScope === "new")
+        return { identity, kind: "new", readable: true, hint: "Only new documents can change. To edit this note, set Write target to Current note." };
+      if (!allowedPath(policy, path, "edit"))
+        return { identity, kind: "write-folder", readable: true, hint: `This note can be read. Edits are limited to “${policy.folder}” and its subfolders.` };
+      return { identity, kind: "edit", readable: true, hint: "Yoofloe can read and edit this note." };
+    } catch {
+      return { kind: "settings", readable: false, hint: "Check the working folder and excluded paths in Access, then try again." };
+    }
+  }
+  get noteSwitchBlock(): string {
+    if (this.restoreFailed) return "The conversation could not be restored. Check the recovery message before changing its note.";
+    if (!this.current || !this.ready) return "Wait for the conversation to load before changing its note.";
+    if (this.canContinue) return "This task is paused on its original note. Continue it or choose Finish here before switching.";
+    if (this.busy) return "This task is using its original note. Wait for it to finish or choose Stop before switching.";
+    if (this.settingsLocked || this.followUpSaving) return "Wait for the pending operation to finish, then choose the note again.";
+    if (this.agent?.pendingTrash.length) return "Review the pending Trash proposal in Settings before connecting another note.";
+    return "";
+  }
+  /** A short-lived choice bound to the exact note, conversation and permissions displayed to the user. */
+  noteGuide(source: WorkspaceSource) {
+    const access = this.noteAccess(source.path);
+    const { kind, identity } = access;
+    if (!identity || kind !== "read-folder" && kind !== "write-folder" || this.noteSwitchBlock ||
+        source !== this.nextSource && source !== this.source) return { access, choice: null };
+    const snapshot = () => JSON.stringify([this.library.active, this.source, this.nextSource, this.mode, this.readScope,
+      this.writeScope, this.outputFolder, this.excluded, this.reviewEdits, this.referenceEpoch, this.runEpoch]);
+    const before = snapshot(), connected = source === this.source;
+    const apply = (): boolean => {
+      if (this.noteSwitchBlock || (connected ? this.source : this.nextSource) !== source || snapshot() !== before) return false;
+      return this.connectNote(source, identity);
+    };
+    return { access, choice: { edit: this.mode !== "ask" && this.writeScope !== "new", apply } };
   }
   availableNotes(): { path: string; title: string }[] {
     if (!this.current || !this.ready) return [];
@@ -1146,19 +1199,33 @@ export class AiWorkspace {
   }
   /** A source choice affects the next request, never an in-flight or paused task. */
   attachNote(source: WorkspaceSource | null): boolean {
+    return this.connectNote(source);
+  }
+  private connectNote(source: WorkspaceSource | null, approvedIdentity?: object): boolean {
     if (!this.current || !this.ready) return false;
-    if (source && sameSource(source, this.source)) return true;
-    if (this.settingsLocked) { if (source) this.nextSource = source; this.message = "Finish or stop the current task before changing its note."; this.changed(); return false; }
-    if (this.agent?.pendingTrash.length) { this.message = "Review the pending Trash proposal, or choose New task to leave it, before connecting another note."; this.changed(); return false; }
+    if (!approvedIdentity && source && sameSource(source, this.source)) return true;
+    const block = this.noteSwitchBlock;
+    if (block) { if (source && this.settingsLocked) this.nextSource = source; this.message = block; this.changed(); return false; }
     try {
       if (source?.selection && !/^[a-f0-9]{64}$/.test(source.selectionVersion ?? "")) throw Error("The selection is not ready. Select it again before connecting the note.");
-      if (source && !this.canConnectNote(source.path)) throw Error("This note is unavailable or outside the selected read scope. Check Access or choose another note.");
+      // Re-resolve the file once at confirmation. A replacement at the same path needs its own approval.
+      const access = source && this.inspectNote(source.path, !!approvedIdentity);
+      if (approvedIdentity && access?.identity !== approvedIdentity) return false;
+      if (access && !access.readable) throw Error(access.hint);
+      const alreadyConnected = approvedIdentity && source === this.source;
+      if (approvedIdentity) {
+        this.readScope = "current";
+        if (access?.kind === "edit") this.writeScope = "current";
+      }
       this.runEpoch++; this.agent = null;
       if (source && !this.source && !this.outputFolder && !this.outputFolderChosen) this.outputFolder = source.path.includes("/") ? source.path.slice(0, source.path.lastIndexOf("/")) : "";
-      if (source?.selection) this.reference = readSelectionReference({ path: source.path, from: source.selection.from, to: source.selection.to, version: source.selectionVersion });
-      this.source = source ? { path: source.path } : null;
-      this.deferNoteRead = false;
-      this.nextSource = null; this.autoAttachNote = source !== null; this.preview = "";
+      if (!alreadyConnected) {
+        if (source?.selection) this.reference = readSelectionReference({ path: source.path, from: source.selection.from, to: source.selection.to, version: source.selectionVersion });
+        this.source = source ? { path: source.path } : null;
+        this.deferNoteRead = false;
+        this.nextSource = null; this.autoAttachNote = source !== null;
+      }
+      this.preview = "";
       this.message = source ? `Note connected: ${source.path}. Your conversation and draft are kept.` : "No note attached. Your conversation and draft are kept.";
       this.changed(); void this.persist().catch(() => { if (this.current) { this.message = "The note choice could not be saved locally. Keep this vault open."; this.changed(); } });
       return true;
@@ -2123,7 +2190,7 @@ export class AiWorkspace {
     if (this.restoreFailed || this.addingAttachments) return;
     if (this.busy) return;
     if (source?.selection && !/^[a-f0-9]{64}$/.test(source.selectionVersion ?? "")) { this.message = "The selection is not ready. Select it again before starting a new task."; this.changed(); return; }
-    if (source && !sameSource(source, this.source) && !this.canConnectNote(source.path)) { this.message = "This note is outside the selected read scope. Choose an allowed note before starting a new task."; this.changed(); return; }
+    if (source && !sameSource(source, this.source) && !this.noteAccess(source.path).readable) { this.message = "This note is outside the selected read scope. Choose an allowed note before starting a new task."; this.changed(); return; }
     if (this.canContinue && !await this.finishHere()) return;
     if (source?.selection) {
       try { await this.captureSourceReference(source); source = { path: source.path }; }
