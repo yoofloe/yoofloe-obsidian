@@ -166,6 +166,7 @@ function address(item: Address): string {
 
 interface EmailPackage {
   markdown: string;
+  messageId?: string;
   directory: string;
   previewPartial: boolean;
   assets: EmailAsset[];
@@ -242,6 +243,6 @@ async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessClea
   const canTrash = assessCleanup && !previewPartial && !!media && !media.incomplete && !media.missing.length && textPresent &&
     ![mail.text, mail.html, markdown].some(s => s && (s.length > MAX_BODY || s.includes("\ufffd") ||
       s.includes("\0") || s.includes("-----BEGIN PGP MESSAGE-----"))) && intactTransfer(bytes, media.saved.length);
-  return { markdown, directory, previewPartial, assets: media?.saved.map(({ path, data }) => ({ path, data })) ?? [],
+  return { markdown, messageId: mail.messageId, directory, previewPartial, assets: media?.saved.map(({ path, data }) => ({ path, data })) ?? [],
     skipped: media?.missing.length ?? 0, canTrash };
 }
