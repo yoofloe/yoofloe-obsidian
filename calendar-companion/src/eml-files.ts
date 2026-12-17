@@ -118,7 +118,8 @@ export class EmailFiles {
         if (file && file === item && file.parent === folder && file.stat.size) buckets.get(key(file.path, file.stat.size))?.push({ file, path: file.path });
       }
     }
-    const pendingExcel = result.markdown.includes("### Pending Excel table");
+    const pendingExcel = result.markdown.includes("### Pending Excel table") ||
+      result.markdown.includes("_No preview available for spreadsheet attachments.");
     const first = new Map<string, EmailAsset>(), keep: EmailAsset[] = [];
     const aliases = this.aliases;
     let remaining = 96 * 1024 * 1024;

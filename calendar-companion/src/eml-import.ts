@@ -12,6 +12,8 @@ import { planExistingExcel } from "./eml-existing-excel";
 import { defaultFormat, type MailFormat } from "./eml-format";
 import { EmailReformat } from "./eml-reformat-view";
 import { inspectEmailFiles, retentionReasons, syncHint } from "./eml-status";
+import { excelHint } from "./excel-failure";
+import { MAX_FILES } from "./excel-preview";
 
 const KEY = "yoofloe-email-folder-v1";
 const TRASH = "verified-vault-trash";
@@ -500,7 +502,7 @@ export class EmailImporter {
     if (!this.live) return;
     if (!report || !file) { new Notice("Open a saved email note and run this check again."); return; }
     const choices: [string, () => void][] = [];
-    if (report.canAdd) choices.push(["Add Excel tables", () => void this.addExcel(file)]);
+    if (report.canAdd) choices.push([report.retry ? "Retry Excel conversion" : "Add Excel tables", () => void this.addExcel(file)]);
     choices.push(["Import settings", () => this.configure()]);
     this.dialog("Email files on this device", report.lines, choices, body => body.addClass("y-ai-email-status"));
   }
@@ -543,27 +545,79 @@ export class EmailImporter {
         void this.convert(file, true, to, options.files, options.excel, undefined, options.format).finally(() => this.release());
       }]], body => this.fileOptions(body, options, false));
   }
-  async addExcel(file: TFile): Promise<void> {
-    const plan = await planExistingExcel(this.app, file, this.policy, () => this.live).catch(() => null);
+  async retryExcel(file = this.app.workspace.getActiveFile()): Promise<void> {
+    if (file?.extension !== "md") { new Notice("Open a saved email note before converting its workbooks."); return; }
+    return this.addExcel(file, true);
+  }
+  async addExcel(file: TFile, explain = false): Promise<void> {
+    let cancelled = false;
+    const plan = await planExistingExcel(this.app, file, this.policy, () => this.live && !cancelled).catch(() => null);
     if (!this.live) return;
     if (!plan) {
+      if (explain) return this.checkFiles(file);
       new Notice("Check the saved note and its Excel files. Use the device where the attachments are stored.");
       return;
     }
-    this.dialog("Add Excel tables?", [plan.path, ...plan.names,
-      "Append visible cell values to this synced note. Large workbooks show a preview. The original files stay unchanged."],
-    [["Add tables", () => {
-      if (this.processing) { new Notice("Wait for the current email import to finish."); return; }
-      this.processing = true;
-      void plan.apply().catch(() => "review").then(status => {
+    const count = plan.names.length - Number(plan.usesEmail);
+    let batch = 0;
+    this.dialog(plan.retry ? "Retry Excel conversion?" : "Add Excel tables?", [
+      plan.path,
+      plan.retry ? "Retry missing tables only. Existing tables and annotations stay in place." :
+        "Append visible saved values to this note. Large workbooks may show a limited preview.",
+      ...(plan.usesEmail ? ["For missing files, read the matching original email after verifying its fingerprint. No attachments will be written."] : []),
+      "Local processing only. Original files stay unchanged."],
+    [[plan.retry ? "Retry conversion" : "Add tables", () => {
+      if (!this.lock()) return;
+      const progress = this.modal = new Modal(this.app);
+      progress.modalEl.addClass("y-ai-email-import");
+      progress.setTitle("Converting Excel tables");
+      const message = progress.contentEl.createEl("p", { text: "Checking saved files…", attr: { role: "status" } });
+      const footer = progress.contentEl.createDiv({ cls: "modal-button-container" });
+      const stop = footer.createEl("button", { text: "Cancel", attr: { type: "button" } });
+      stop.addEventListener("click", () => progress.close());
+      let done = false;
+      progress.onClose = () => { if (!done) cancelled = true; };
+      progress.open();
+      void plan.apply((i, total) => message.setText("Workbook " + i + " of " + total), batch).catch(() => "review").then(status => {
+        done = true;
         if (!this.live) return;
-        if (status === "ok") new Notice("Excel tables added.");
-        else if (status === "partial") new Notice("Preview added. Open the workbook for omitted data.");
-        else if (status === "unavailable") new Notice("No readable tables. Check the workbook and available note space.");
-        else if (status === "stale") new Notice("The note or attachment changed. Open the guide again.");
-        else new Notice("Could not verify the saved tables. Check the note before trying again.");
-      }).finally(() => { this.processing = false; this.schedule(); });
-    }]]);
+        if (!cancelled) progress.close();
+        if (status === "review") { new Notice("Could not verify the saved tables. Check the note before trying again."); return; }
+        if (cancelled) { new Notice("Conversion stopped. Check the note before retrying."); return; }
+        if (status === "ok") { new Notice("Excel tables added."); return; }
+        if (status === "stale") { new Notice("The note or original changed. Verify the files and start again."); return; }
+        const lines = [...new Set(plan.issues.map(issue => excelHint(issue.code)))];
+        if (!lines.length) lines.push("Check the workbook and available note space.");
+        const choices: [string, () => void][] = [["Check email files", () => void this.checkFiles(file)]];
+        if (plan.issues.some(i => ["timeout", "worker", "unreadable", "limit"].includes(i.code)))
+          choices.unshift(["Retry", () => void this.retryExcel(file)]);
+        this.dialog(status === "partial" ? "Limited Excel preview" : "Excel preview unavailable", lines, choices,
+          body => body.addClass("y-ai-email-status"));
+      }).finally(() => this.release());
+    }]], body => {
+      const chooser = count > MAX_FILES ? new Setting(body).setName("Workbooks to convert") : null;
+      const details = body.createEl("details", { cls: "y-ai-email-detail" });
+      const display = () => {
+        const from = batch * MAX_FILES;
+        const names = plan.names.slice(from, Math.min(from + MAX_FILES, count));
+        details.empty();
+        details.open = true;
+        details.createEl("summary", { text: names.length + (names.length === 1 ? " workbook" : " workbooks") });
+        for (const path of names) details.createEl("p", { text: path });
+        if (plan.usesEmail) details.createEl("p", { text: "Source · " + plan.names.at(-1) });
+      };
+      chooser?.addDropdown(select => {
+        const options: Record<string, string> = {};
+        for (let i = 0; i < count; i += MAX_FILES) {
+          const end = Math.min(i + MAX_FILES, count);
+          const range = i + 1 === end ? String(end) : (i + 1) + "–" + end;
+          options[String(i / MAX_FILES)] = range + " of " + count;
+        }
+        select.selectEl.setAttribute("aria-label", "Workbooks to convert");
+        select.addOptions(options).setValue("0").onChange(value => { batch = Number(value); display(); });
+      });
+      display();
+    });
   }
   configure(folder?: TFolder): void {
     if (folder) {

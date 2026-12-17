@@ -1,13 +1,19 @@
 import type { App, TFile } from "obsidian";
 import { validTaskPath, type TaskPolicy } from "./agent-policy";
 import { generatedEmailAsset } from "./eml-files";
+import { excelHint, workbookLimit, type ExcelIssue } from "./excel-failure";
+import { failureCode, NO_TABLES, pendingTable } from "./excel-preview";
+import { mailStamp } from "./eml-identity";
 
 export const syncHint = "For Excel originals, check the Email files folder and Sync → Selective sync → Sync all other types on both devices. This also syncs other file types. Review what you share first.";
 
-export function retentionReasons(result: { skipped: number; previewPartial: boolean; omittedLogos: number; canTrash: boolean },
+export function retentionReasons(result: { skipped: number; previewPartial: boolean; omittedLogos: number; canTrash: boolean; excelIssues?: ExcelIssue[] },
   cleanup: boolean): string[] {
   const reasons = [];
-  if (result.previewPartial) reasons.push("Excel preview incomplete");
+  if (result.previewPartial) {
+    const first = result.excelIssues?.[0];
+    reasons.push(first ? excelHint(first.code) : "Excel preview incomplete");
+  }
   if (result.skipped) reasons.push("Some attachments could not be saved");
   if (result.omittedLogos) reasons.push("Signature graphics excluded");
   if (cleanup && !result.canTrash && !reasons.length) reasons.push("Message or file verification incomplete");
@@ -33,11 +39,14 @@ export async function inspectEmailFiles(app: App, file: TFile, policy: TaskPolic
   const lines: string[] = [path];
   const books = [...paths].filter(p => /\.xls[xbm]?$/.test(p));
   const pending = /^### Pending Excel table\r?$/m.test(text);
-  const partial = pending || text.includes("_Partial preview.") || text.includes("_No preview available for spreadsheet attachments.");
+  const unavailable = text.includes(NO_TABLES.trim());
+  const partial = pending || text.includes("_Partial preview.") || unavailable;
   const tables = /^## Excel tables\r?$/m.test(text);
   const skipped = /^## Kept in the original email\r?$/m.test(text);
   const logos = /^<!-- yoofloe-omitted-logos:\d+ -->\r?$/m.test(text);
-  let missing = 0, unindexed = 0, unavailableBooks = 0;
+  let missing = 0, unindexed = 0, ready = 0, absent = 0;
+  const normalized = text.replaceAll("\r\n", "\n");
+  const reports = new Set<string>();
   for (const ref of paths) {
     if (!current()) return null;
     const stat = await vault.adapter.stat(ref).catch(() => null);
@@ -46,22 +55,37 @@ export async function inspectEmailFiles(app: App, file: TFile, policy: TaskPolic
     if (!available) missing++;
     else if (!indexed) unindexed++;
     if (books.includes(ref)) {
-      if (!available || !indexed) unavailableBooks++;
-      lines.push((!available ? "Missing or unreadable here" : indexed ? "On this device" : "On disk, not indexed") + " · " + ref);
+      const oversized = stat && stat.size > workbookLimit(ref);
+      const wanted = !tables || pending && normalized.includes(pendingTable(ref).trim());
+      if (wanted && available && indexed && !oversized) ready++;
+      if (wanted && !available && !indexed) absent++;
+      const status = !available ? "Missing or unreadable here" : !indexed ? "On disk, not indexed" :
+        oversized ? "Over the preview limit" : "On this device";
+      const code = failureCode(text, ref);
+      if (code) reports.add(excelHint(code));
+      if (oversized) reports.add(excelHint("size"));
+      lines.push(status + " · " + ref);
     }
   }
   if (!current()) return null;
   lines.splice(1, 0, "Linked files on this device · " + (paths.size - missing) + " of " + paths.size,
     "Excel originals linked · " + books.length + " · Tables in note · " + (tables ? partial ? "Partial" : "Present" : "None"));
+  const general = failureCode(text, "");
+  if (general) reports.add(excelHint(general));
+  if (unavailable && !reports.size) reports.add("The earlier conversion did not record a cause. Retry with the original on this device for a diagnosis.");
+  if (reports.size) lines.push(...reports);
   if (missing || books.length) lines.push(syncHint);
-  if (unindexed || books.length > unavailableBooks) lines.push("If a local workbook is hidden, check the file extension settings under Files and links.");
+  if (unindexed || books.length) lines.push("If a workbook on this device is hidden, check Files and links → Show all file types. This controls local visibility only.");
   if (!books.length && (tables || /\.xls[xbm]?\b/i.test(text))) lines.push("No workbook link in this note. To keep originals, enable attachment saving and convert the source email on the importing device.");
   if (partial || skipped || logos) lines.push("Automatic cleanup is blocked for incomplete exports. " +
     [partial ? "Excel preview incomplete." : "", skipped ? "Some attachments were kept in the email." : "",
       logos ? "Signature graphics were excluded." : ""].filter(Boolean).join(" "));
+  const siblingPath = path.slice(0, -3) + ".eml";
+  const sibling = absent > 0 && mailStamp(text) && (vault.getFileByPath(siblingPath) ||
+    file.parent?.children.some(f => f.path.slice(0, -4) === path.slice(0, -3) && /\.eml$/i.test(f.path)));
   if (!tables || pending) {
-    if (books.length > unavailableBooks) lines.push("Use Add Excel tables here to include readable cell values in the synced note.");
-    else if (books.length || partial) lines.push("Run Add Excel tables on the device with the workbook. The note alone cannot recover a missing file.");
+    if (sibling) lines.push("An original email is available beside this note. Retry will verify its fingerprint before using any attachment.");
+    else if (!ready && books.length) lines.push("Retry on the device with the workbook or the matching original email. A link alone cannot recover a missing workbook.");
   }
-  return { lines, canAdd: (!tables || pending) && books.length > unavailableBooks };
+  return { lines, canAdd: (!tables || pending) && (ready > 0 || !!sibling), retry: unavailable || pending };
 }

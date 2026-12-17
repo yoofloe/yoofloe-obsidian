@@ -82,31 +82,45 @@ check. Changed files, shared copies and workbooks awaiting a table retry may be 
 
 ### Excel tables at the end of the email
 
-Open an email note and run **Check email files** to see whether workbook links resolve on this device,
-whether the note contains tables and what might prevent cleanup. A synced table can exist without
-the original workbook. To sync the original via Obsidian Sync, check the **Email files** folder and
-**Sync all other types** on both devices. This setting can include unrelated files. Review your
-sharing preferences first. Yoofloe does not change sync settings or transfer workbooks itself.
+Open an email note and run **Check email files**. A workbook on disk can be hidden from the file explorer.
+Check **Files and links → Show all file types** for visibility. For the original workbook to travel via
+Obsidian Sync, check the **Email files** folder and **Sync → Selective sync → Sync all other types**
+on both devices. The latter can include unrelated files and raw email. Review your sharing preferences
+first. Yoofloe does not change these settings or transfer workbooks itself.
 
 On the device that receives the original message, choose **Yoofloe: Automatic email notes → Import options**.
 Turn on **Excel tables in note** and save. This is a separate choice from saving attachments. Existing folders
 keep it off until you opt in. New folder confirmations and manual imports start with this option selected.
 The Markdown itself contains the cell values, so other devices can read them even if the workbook does not sync.
 
-For an existing email note, right-click the Markdown file on the device with the extracted workbook.
-Choose **Add Excel tables**, check the paths and confirm **Add tables**. This appends one section after
-the current text. It cannot retrieve a missing file. If you have only the original email, run **Convert email to Markdown** again.
+For an existing email note, right-click the Markdown file and choose **Add or retry Excel tables**.
+You can also run **Yoofloe: Retry Excel conversion**. Review the paths and approve the local conversion.
+If the workbook is missing, a matching original email beside the note can be offered for verification.
+Yoofloe checks the recorded source digest and attachment identity before using its contents.
+This only recovers tables from verified links. It does not recreate files. Without a local source,
+retry on the device with the attachments. Text-only exports may require a new manual conversion.
+
+Earlier generic failure notices may have no recorded cause. New failures explain the problem and the
+next step. A retry works on missing tables and keeps successful tables and annotations. If more than
+four files are eligible, choose a group of up to four files. You can skip a group of unreadable files
+and try another group without loading the rest. A limited table already showing visible rows
+is a preview, not a pending conversion. Open the original workbook for all values.
 
 - XLSX, XLSB, XLS and XLSM are processed locally. The converter reads stored cell values without running formulas
   or macros. A cached calculation may be out of date. It skips marked hidden sheets, rows and columns. It does
   not reproduce charts, formatting, filters or the workbook layout.
 - Expand the sheet headings under **Excel tables**. Short tables show row numbers beside up to three data
   columns. Wide reports can show column letters down the left with up to three original rows side by side.
-- Previews are bounded for mobile use. Up to four workbooks, the first 16 sheets per workbook, the first 128
-  worksheet rows, up to 80 populated columns and 160 characters per cell are considered. The combined preview
+- Previews are bounded for mobile use. Each pass considers up to four workbooks, the first 16 sheets,
+  128 rows, up to 80 populated columns and 160 characters per cell. If the first pass finds no visible
+  values, one deeper scan through row 512 can recover a limited preview. The combined preview per pass
   is at most 384 KiB within the 2 MiB note limit. Large or partial previews retain the original email when incomplete.
-  Keep the original workbook for all data. Preview limits are 8 MiB per workbook (4 MiB for XLS) and 32 MiB
-  declared expanded ZIP content. Password-protected, damaged, very complex or slow files may have no preview.
+  Keep the original workbook for all data. Ordinary preview limits are 8 MiB per workbook (4 MiB for XLS)
+  and 32 MiB declared expanded ZIP content. Standard XLSX and XLSM files that exceed regular limits may
+  use a streaming preview up to 20 MiB input, 96 MiB declared expansion and 48 MiB per part. It reads
+  bounded XML prefixes, validates consumed sizes and checksums, and always keeps the original email.
+  Protected, damaged, unsupported, very complex or slow files may have no preview. Imports still require
+  a complete email of at most 25 MiB, including encoding overhead.
 
 ### Attachments and original emails
 

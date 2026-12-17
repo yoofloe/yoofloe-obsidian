@@ -73,6 +73,7 @@ export default class YoofloeAiPlugin extends Plugin {
     this.addCommand({ id: "format-email", name: "Improve email formatting", icon: "text", callback: () => this.email?.formatMenu() });
     this.addCommand({ id: "restore-email", name: "Restore email formatting", icon: "history", callback: () => this.email?.formatMenu(true) });
     this.addCommand({ id: "check-email-files", name: "Check email files", icon: "file-check", callback: () => void this.email?.checkFiles() });
+    this.addCommand({ id: "retry-excel", name: "Retry Excel conversion", icon: "refresh-cw", callback: () => void this.email?.retryExcel() });
     this.addRibbonIcon("sparkles", "Yoofloe", () => this.openWorkspace());
     if (this.app.workspace) {
       const email = this.email = new EmailImporter(this.app);
@@ -105,7 +106,7 @@ export default class YoofloeAiPlugin extends Plugin {
             menu.addItem(item => item.setTitle("Check email files").setIcon("file-check").onClick(() => void email.checkFiles(file)));
           }
           if (hasExcelLinks(this.app, file))
-            menu.addItem(item => item.setTitle("Add Excel tables").setIcon("table").onClick(() => void email.addExcel(file)));
+            menu.addItem(item => item.setTitle("Add or retry Excel tables").setIcon("table").onClick(() => void email.retryExcel(file)));
           if (hasLegacyEmailFolder(this.app, file))
             menu.addItem(item => item.setTitle("Rename email attachment folder").setIcon("folder-pen").onClick(() => void email.renameFolder(file)));
         }

@@ -3,6 +3,7 @@ import PostalMime, { type Address } from "postal-mime";
 import { Parser } from "htmlparser2";
 import { EmailMedia, intactTransfer, isExcelPart, type EmailAsset } from "./eml-media";
 import { formatExisting, type MailFormat } from "./eml-format";
+import type { ExcelIssue } from "./excel-failure";
 
 const MAX_BODY = 4 * 1024 * 1024;
 const MAX_NOTE = 2 * 1024 * 1024;
@@ -186,6 +187,7 @@ interface EmailPackage {
   messageId?: string;
   directory: string;
   previewPartial: boolean;
+  excelIssues: ExcelIssue[];
   assets: EmailAsset[];
   skipped: number;
   canTrash: boolean;
@@ -250,21 +252,27 @@ async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessClea
   const remaining = MAX_NOTE - new TextEncoder().encode(markdown).byteLength;
   if (remaining < 0) throw Error("Note too large");
   let previewPartial = false;
+  let excelIssues: ExcelIssue[] = [];
   const books = excel ? mail.attachments.filter(isExcelPart) : [];
   if (books.length) {
     try {
       const { excelPreview } = await import("./excel-preview");
       // Text-only imports use the same validated bytes, without creating files or emitting their paths.
       const inputs = media ?? new EmailMedia(books, "Excel");
-      const preview = await excelPreview(inputs.saved, books.length, remaining, current);
+      // Leave space for the source stamp that the importer appends after rendering.
+      const preview = await excelPreview(inputs.saved, books.length, remaining - 180, current);
       previewPartial = preview.partial;
+      excelIssues = preview.issues;
       markdown += preview.markdown;
-    } catch { previewPartial = true; }
+    } catch {
+      previewPartial = true;
+      excelIssues = [{ path: "", code: "parse" }];
+    }
   }
   // The extra transfer pass is only necessary for a requested move to trash.
   const canTrash = assessCleanup && !omittedLogos && !previewPartial && !!media && !media.incomplete && !media.missing.length && textPresent &&
     ![mail.text, mail.html, markdown].some(s => s && (s.length > MAX_BODY || s.includes("\ufffd") ||
       s.includes("\0") || s.includes("-----BEGIN PGP MESSAGE-----"))) && intactTransfer(bytes, media.saved.length);
   return { markdown, messageId: mail.messageId, directory, previewPartial, assets: media?.saved.map(({ path, data }) => ({ path, data })) ?? [],
-    skipped: media?.missing.length ?? 0, canTrash, omittedLogos };
+    skipped: media?.missing.length ?? 0, canTrash, omittedLogos, excelIssues };
 }
