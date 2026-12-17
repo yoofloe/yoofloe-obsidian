@@ -1,0 +1,199 @@
+import PostalMime, { type Address } from "postal-mime";
+import { Parser } from "htmlparser2";
+
+const MAX_BODY = 4 * 1024 * 1024;
+const MAX_NOTE = 2 * 1024 * 1024;
+const blocks = new Set(["p", "div", "br", "li", "ul", "ol", "blockquote", "pre", "section", "article", "hr", "h1", "h2", "h3", "h4", "h5", "h6"]);
+const ignored = new Set(["head", "style", "script", "iframe", "object", "svg", "template", "noscript", "title", "form", "canvas"]);
+
+// Never pass mail markup to the browser or a Markdown renderer. Only our own formatting is active.
+function clean(value: string): string {
+  return value.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, " ").replace(/\s+/g, " ").trim();
+}
+function literal(value: string): string {
+  return clean(value).replace(/[&<>[\]|\x60\\*_$#{}^~%!=@]/g, c => "&#" + c.charCodeAt(0) + ";")
+    .replace(/\bwww\./gi, word => word.slice(0, 3) + "&#46;")
+    .replace(/^(\d+)([.)])\s/, (_, n: string, c: string) => n + (c === "." ? "&#46; " : "&#41; "))
+    .replace(/^[-+]/, c => "&#" + c.charCodeAt(0) + ";")
+    .replace(/:(?=\/\/|:)/g, "&#58;");
+}
+
+type Row = { cells: string[]; headings: number };
+type Part = string | Row[] | { pre: string };
+const MAX_LINES = 50000;
+
+function plainParts(text: string): Part[] {
+  const parts: Part[] = [];
+  for (const match of text.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
+    if (parts.length >= MAX_LINES || match[0].length > 128 * 1024) throw Error("Too much text");
+    const line = match[0].replace(/[\r\n]+$/, "");
+    parts.push(/\t| {2}/.test(line) ? { pre: line } : line);
+  }
+  return parts;
+}
+
+// A MIME reader can return a partial message when a copy stops halfway through a part.
+// Check the outer closing delimiter without decoding the entire attachment payload again.
+function completeMultipart(bytes: ArrayBuffer, contentType: string): boolean {
+  if (!/^multipart\//i.test(contentType.trim())) return true;
+  const match = /(?:^|;)\s*boundary\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))/i.exec(contentType);
+  const boundary = (match?.[1] ?? match?.[2])?.replace(/\\(.)/g, "$1");
+  if (!boundary || boundary.length > 200) return false;
+  const marker = new TextEncoder().encode("--" + boundary + "--"), data = new Uint8Array(bytes);
+  for (let i = data.length - marker.length; i > 0; i--) {
+    if (data[i] !== 45 || data[i - 1] !== 10 && data[i - 1] !== 13) continue;
+    if (!marker.every((v, j) => data[i + j] === v)) continue;
+    let end = i + marker.length;
+    while (data[end] === 32 || data[end] === 9) end++;
+    if (end === data.length || data[end] === 10 || data[end] === 13) return true;
+  }
+  return false;
+}
+
+/** Tokenize HTML without a DOM, fetching neither links nor tracking pixels. Flatten layout tables. */
+function htmlParts(html: string): Part[] {
+  const parts: Part[] = [];
+  let hidden = 0, depth = 0, cellCount = 0, tableDepth = 0, line = "", cell = "", heading = false;
+  let rows: Row[] = [], row: Row | null = null, inCell = false, pre = false;
+  const flush = () => {
+    if (inCell) { cell += " "; return; }
+    if (line.length > 128 * 1024) throw Error("Paragraph too long");
+    if (pre) parts.push({ pre: line });
+    else if (line.trim()) parts.push(clean(line));
+    line = "";
+    if (parts.length > MAX_LINES) throw Error("Too many paragraphs");
+  };
+  const parser = new Parser({
+    onopentag(name, attrs) {
+      if (++depth > 160) throw Error("Too many nested elements");
+      if (hidden || ignored.has(name) || "hidden" in attrs || /(?:display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all)/i.test(attrs.style ?? "")) {
+        hidden++; return;
+      }
+      if (name === "pre" && !inCell) { flush(); pre = true; }
+      else if (name === "tr" && tableDepth > 1 && inCell) cell += " / ";
+      else if (name === "table") {
+        flush();
+        if (++tableDepth === 1) rows = [];
+      } else if (tableDepth === 1 && name === "tr") {
+        row = { cells: [], headings: 0 };
+      } else if (tableDepth === 1 && row && (name === "td" || name === "th")) {
+        if (++cellCount > 50000) throw Error("Too many cells");
+        inCell = true; cell = ""; heading = name === "th";
+      } else if (inCell && (name === "b" || name === "strong")) heading = true;
+      else if (blocks.has(name) || name === "td" || name === "th") flush();
+    },
+    ontext(text) {
+      if (hidden) return;
+      if (inCell) cell += text;
+      else line += text;
+    },
+    onclosetag(name) {
+      depth--;
+      if (hidden) { hidden--; return; }
+      if (name === "pre" && pre) { flush(); pre = false; }
+      else if (name === "table" && tableDepth) {
+        if (--tableDepth === 0 && rows.length) {
+          flush();
+          parts.push(rows); rows = []; row = null;
+        }
+      } else if (tableDepth === 1 && row && (name === "td" || name === "th")) {
+        row.cells.push(clean(cell));
+        if (heading) row.headings++;
+        inCell = false;
+      } else if (tableDepth === 1 && name === "tr" && row) {
+        if (row.cells.length) rows.push(row);
+        row = null;
+      } else if (blocks.has(name) || name === "td" || name === "th") flush();
+    }
+  });
+  parser.end(html);
+  flush();
+  return parts;
+}
+
+function render(parts: Part[]): string {
+  const output: string[] = [];
+  let size = 0, tables = 0, replies = 0;
+  function put(text: string) {
+    size += text.length + 1;
+    if (size > MAX_NOTE) throw Error("Note too large");
+    output.push(text);
+  }
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (typeof part === "string") {
+      if (!part.trim()) { if (output.at(-1)) put(""); continue; }
+      if (/^(from|od|보낸 사람)\s*:/i.test(part) && parts.slice(i + 1, i + 5).some(p =>
+        typeof p === "string" && /^(sent|date|to|wysłano|do|보낸 날짜|받는 사람)\s*:/i.test(p))) {
+        put("\n## Earlier message " + ++replies + "\n");
+      }
+      put(literal(part) + "  ");
+      continue;
+    }
+    if (!Array.isArray(part)) {
+      // Preserve aligned text without allowing a source line to start a Markdown code block.
+      for (const line of part.pre.split(/\r\n?|\n/)) {
+        const words = line.replace(/\t/g, "    ").split(/( {2,}|^ )/);
+        put(words.map(word => /^ +$/.test(word) ? "\u00a0".repeat(word.length) : literal(word)).join("") + "  ");
+      }
+      continue;
+    }
+    const cols = part.reduce((width, r) => Math.max(width, r.cells.length), 0);
+    // Layout tables with prose or unequal rows must not be padded into a huge sparse grid.
+    if (cols === 1 || cols > 100 || part.some(r => r.cells.length !== cols || r.cells.some(v => v.length > 400))) {
+      for (const r of part) for (const value of r.cells) if (value) put(literal(value) + "  ");
+      continue;
+    }
+    const header = part.length > 1 && part[0].headings === cols;
+    put("\n### Table " + ++tables + "\n");
+    const width = cols <= 4 ? cols : 3;
+    for (let start = 0; start < cols; start += width) {
+      const end = Math.min(start + width, cols);
+      const wide = cols > width;
+      if (wide) put("**Columns " + (start + 1) + "–" + end + " of " + cols + "**\n");
+      const labels = part[0].cells.slice(start, end).map((v, n) => header && v ? literal(v) : "Col " + (start + n + 1));
+      put("| " + (wide ? "Row | " : "") + labels.join(" | ") + " |");
+      put("|" + " --- |".repeat(labels.length + Number(wide)));
+      for (let j = Number(header); j < part.length; j++) {
+        const cells = part[j].cells.slice(start, end).map(literal);
+        put("| " + (wide ? (j + 1 - Number(header)) + " | " : "") + cells.join(" | ") + " |");
+      }
+      put("");
+    }
+  }
+  return output.join("\n").trim();
+}
+
+function address(item: Address): string {
+  if (item.group) return item.name + " (" + item.group.map(address).join(", ") + ")";
+  return item.name && item.address ? item.name + " <" + item.address + ">" : item.address || item.name;
+}
+
+export async function emailMarkdown(bytes: ArrayBuffer): Promise<string> {
+  const mail = await PostalMime.parse(bytes, { forceRfc822Attachments: true, maxPartCount: 512, maxNestingDepth: 32, maxHeadersSize: 512 * 1024 });
+  if (!completeMultipart(bytes, mail.headers.find(h => h.key === "content-type")?.value ?? "")) throw Error("Incomplete multipart message");
+  if (!mail.headers.some(h => /^(from|sender|to|subject|date|message-id)$/i.test(h.key))) throw Error("Missing message headers");
+  const lines = ["# " + (literal(mail.subject ?? "") || "Email"), ""];
+  const field = (label: string, value?: string) => { if (value) lines.push("**" + label + "** · " + literal(value) + "  "); };
+  const sender = mail.from ?? mail.sender;
+  field("From", sender && address(sender));
+  field("Date", mail.headers.find(h => h.key === "date")?.value ?? mail.date);
+  field("To", mail.to?.map(address).join(", "));
+  field("Cc", mail.cc?.map(address).join(", "));
+  const files = mail.attachments.filter(a => a.disposition !== "inline" && !a.related);
+  const inline = mail.attachments.length - files.length;
+  if (files.length || inline) {
+    lines.push("", "> [!info]- In the original email · " + files.length + " attachments · " + inline + " inline files");
+    for (const f of files) lines.push("> - " + literal(f.filename || f.mimeType || "Attachment"));
+  }
+  let body = "";
+  if (mail.html && mail.html.length <= MAX_BODY) {
+    try { body = render(htmlParts(mail.html)); } catch { /* Fall back to the separate plain-text part. */ }
+  }
+  if (!body && mail.text && mail.text.length <= MAX_BODY) body = render(plainParts(mail.text));
+  if (!body && (mail.html?.trim() || mail.text?.trim())) throw Error("No readable body");
+  lines.push("", "## Message", "", body || "_No text body. See the original email._", "");
+  const markdown = lines.join("\n");
+  if (new TextEncoder().encode(markdown).byteLength > MAX_NOTE) throw Error("Note too large");
+  return markdown;
+}

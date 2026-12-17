@@ -9,6 +9,30 @@ Requires Obsidian **1.11.5+**. The same implementation runs on desktop and mobil
 The 0.7.0 release was verified in Windows Obsidian and on a physical Android phone;
 iOS and physical tablet verification are not included in that evidence.
 
+## Read saved emails across devices
+
+On the device where you save email, choose **Yoofloe → Automatic email notes** in the command palette.
+Choose one folder and confirm **Enable on this device**. You can also right-click a folder or go to
+**Settings → Yoofloe → Automatic email notes → Manage**. The setting is off by default and local to this device.
+
+Save a complete `.eml` file directly inside that folder. Yoofloe creates a sibling Markdown note with the same base name.
+For example, `Inbox/Meeting.eml` becomes `Inbox/Meeting.md`. When the vault opens, the plugin also checks
+that folder for messages missing their notes. Subfolders are separate. A missing note can be regenerated on
+the next startup while its email remains in the watched folder. Turn off the watcher before deleting a note permanently.
+If the folder is missing or its creation time changes, choose it again. Without a creation time the selected
+folder is watched for this session only. For slow downloads, finish saving elsewhere and move the complete file
+into the folder. A paused single-part copy can look like a complete message.
+
+Your usual vault sync can carry the **Markdown note** to another device, even when it skips the email.
+Include the folder in sync. The receiving device only needs Obsidian. The source device must open the vault with Yoofloe enabled.
+For one message, choose **Yoofloe → Convert email to Markdown** or right-click an email.
+
+Conversion runs locally without AI, a key or a mail account. It includes the subject, sender, date, recipients,
+readable body and attachment names. Wide tables are split into numbered sections. HTML formatting, images,
+complex merged cells and interactive links may differ. The original and attachments stay in the email.
+Existing notes are never updated or overwritten. Use a distinct filename for each message.
+The limits are 25 MiB per email and 2 MiB per generated note. Encrypted messages require a readable export.
+
 ## Note tools
 
 Find a tool by its English name or Korean search terms such as 번역, 내부 링크 or 카드. Filter by category, open a tool and use the pin button to keep up to six built-in tools at the top. Pinned tools and named commands stay on this device. Choose **Saved** to see all saved commands.

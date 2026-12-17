@@ -1,7 +1,18 @@
 # Yoofloe — privacy and data flow
 
-Updated 12 December 2026. Applies to the standalone plugin beginning with 0.7.0.
+Updated 17 December 2026. Applies to the standalone plugin beginning with 0.7.0.
 The plugin ID is `yoofloe`; historical cloud/MCP releases have different behavior.
+
+## Local email conversion
+
+From 0.9.39, a manual import reads the selected email. Optional automatic conversion reads existing and new
+`.eml` files directly inside one folder you confirm on this device. The folder choice is stored locally for this vault.
+Disable it under **Automatic email notes**. Turning it off leaves originals and created notes in place.
+
+The converter does not use a model, fetch external images, open attachments or transmit the email.
+It decodes the message locally and creates a normal Markdown note in the same folder. It can contain names,
+addresses, private message history and attachment filenames. The note follows your vault's sync, sharing,
+backup, search and subsequent AI access settings. Check the destination before enabling this in a shared vault.
 
 ## Note tools
 

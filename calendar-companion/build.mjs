@@ -6,7 +6,12 @@ const require = createRequire(new URL('../package.json', import.meta.url));
 const { build, context, transform } = require('esbuild');
 const test = process.argv.includes('--test');
 await mkdir(new URL('dist/', import.meta.url), { recursive: true });
+const notices = await Promise.all(['htmlparser2/LICENSE', 'entities/LICENSE', 'postal-mime/LICENSE.txt'].map(async path => {
+  const text = await readFile(new URL('../node_modules/' + path, import.meta.url), 'utf8');
+  return '/*! ' + path + '\n' + text.replaceAll('\r\n', '\n').replaceAll('*/', '* /') + '\n*/';
+}));
 const options = { absWorkingDir: fileURLToPath(new URL('.', import.meta.url)),
+  footer: test ? {} : { js: notices.join('\n') },
   entryPoints: test ? ['src/chronohud-protocol.ts','src/chronohud-lookup-session.ts','src/chronohud-access.ts','src/calendar-insights.ts','src/calendar-workspace-access.ts','src/calendar-workspace-catalog.ts','src/calendar-workspace-draft.ts','src/calendar-workspace-query.ts','src/calendar-workspace-lookup-session.ts','src/calendar-workspace-change.ts','src/calendar-workspace-change-session.ts','src/calendar-change.ts','src/calendar-change-session.ts','src/calendar-change-draft.ts','src/calendar-change-controller.ts','src/input-budget.ts','src/selection-reference.ts','src/protocol.ts','src/session.ts','src/notes.ts','src/openai.ts','src/ai-preferences.ts','src/openai-models.ts','src/gemini.ts','src/gemini-models.ts','src/ai-session.ts','src/ai-models.ts','src/modal-inputs.ts','src/record-types.ts','src/question-query.ts','src/question-input.ts','src/note-context.ts','src/note-workspace.ts','src/effort.ts','src/agent-policy.ts','src/agent-protocol.ts','src/agent-task.ts','src/responses-socket.ts','src/work-activity.ts','src/vault-agent.ts','src/workspace.ts','src/request-limit.ts','src/chat-history.ts','src/chat-copy.ts','src/conversation-intent.ts','src/conversation-library.ts','src/conversation-context.ts','src/research.ts','src/generated-files.ts','src/attachments.ts','src/provider-files.ts'] : ['src/main.ts'],
   outdir: 'dist', bundle: true, platform: 'browser', format: test ? 'esm' : 'cjs', external: ['obsidian', 'node:*', ...builtinModules, 'bufferutil', 'utf-8-validate'],
   // Keep the Node WebSocket entry behind the desktop-only dynamic import.
@@ -14,6 +19,7 @@ const options = { absWorkingDir: fileURLToPath(new URL('.', import.meta.url)),
   target: 'es2022', minify: !test, logLevel: 'warning' };
 if (test) options.entryPoints.push('src/command-editor.ts', 'src/tool-library.ts', 'src/discovery.ts', 'src/productivity.ts', 'src/study.ts', 'src/tool-session.ts', 'src/smart-actions.ts', 'src/change-sections.ts', 'src/task-progress.ts', 'src/chat-tables.ts', 'src/device-records.ts', 'src/conversation-storage.ts', 'src/shared-conversations.ts', 'src/composer-input.ts',
   'src/diagnostics.ts', 'src/diagnostic-network.ts', 'src/openai-request.ts', 'src/android-model-stream.ts', 'src/background-response.ts');
+if (test) options.entryPoints.push('src/eml.ts');
 const copyPayload = async () => {
   if (test) return;
   const css = await transform(await readFile(new URL('styles.css', import.meta.url), 'utf8'), { loader: 'css', minify: true, logLevel: 'silent' });
