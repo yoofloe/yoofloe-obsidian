@@ -2,6 +2,7 @@ import type { TFile, TFolder, Vault } from "obsidian";
 import { vaultPath } from "./agent-policy";
 import { binaryDigest } from "./generated-files";
 import type { EmailAsset } from "./eml-media";
+import { verifyTablePages, type TablePage } from "./excel-pages";
 
 export const generatedEmailAsset = /^0(?:0[1-9]|[1-7]\d|80)(?:-[a-zA-Z0-9-]{1,36})?\.(png|jpg|webp|gif|pdf|txt|csv|json|docx?|xls[bxm]?|pptx?)$/;
 
@@ -209,8 +210,8 @@ export class EmailFiles {
     return this.verified.length === assets.length && this.verified.every(item => this.matches(item));
   }
   /** Local read-back cannot attest that a sync service has uploaded anything. */
-  async cleanupAfterVerification(source: TFile, original: ArrayBuffer, note: TFile, to: string, markdown: string,
-    assets: EmailAsset[], action: "trash" | "delete", authorized: () => boolean): Promise<void> {
+  async trashAfterVerification(source: TFile, original: ArrayBuffer, note: TFile, to: string, markdown: string,
+    assets: EmailAsset[], pages: TablePage[], authorized: () => boolean): Promise<void> {
     const path = source.path;
     this.assertReady();
     if (this.verified.length !== assets.length) throw Error("Incomplete email export");
@@ -220,15 +221,14 @@ export class EmailFiles {
       if (!bytes || !identical(bytes, await this.vault.readBinary(item.file))) throw Error("Attachment changed");
       this.check();
     }
+    if (pages.length && !await verifyTablePages(this.vault, pages, this.current, false, page => this.verified.push(page)))
+      throw Error("Table page changed");
     await this.verify(note, to, new TextEncoder().encode(markdown).buffer);
     await this.verify(source, path, original);
     this.assertReady();
     if (!/\.eml$/i.test(path) || !authorized()) throw Error("Email cleanup is no longer authorized");
-    // Both actions use the exact verified file path and the explicit import setting.
-    // Neither operation can delete a folder or change the global trash preference.
-    if (action === "delete") await this.vault.adapter.remove(path);
-    else if (action === "trash") await this.vault.adapter.trashLocal(path);
-    else throw Error("Unknown cleanup option");
+    // Permanent removal is only available after a separate copy check and approval.
+    await this.vault.adapter.trashLocal(path);
     if (await this.vault.adapter.exists(path)) throw Error("Email cleanup was not confirmed");
   }
 }

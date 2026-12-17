@@ -40,7 +40,7 @@ for(const platform of ['desktop','ios','android-tablet'])for(const declarative o
   assert.equal(io,0);assert.deepEqual(commands.map(c=>c.id),[
     'note-ai','note-tools','tool-polish','tool-custom','tool-related','tool-search','tool-tasks',
     'tool-cards','tool-inbox','tool-report','tool-canvas','convert-email','auto-email','organize-email-folders','review-email-duplicates',
-    'format-email','restore-email','check-email-files','retry-excel'
+    'format-email','restore-email','check-email-files','retry-excel','cleanup-email-originals','verify-email-copies'
   ]);
   assert(commands.every(command => typeof command.callback==='function' && command.mobileOnly===undefined));
   assert.deepEqual(ribbons,['Yoofloe']);assert(views.includes('yoofloe-ai'));assert(views.includes('yoofloe-ai-writer'));assert(views.includes('yoofloe-capture'));

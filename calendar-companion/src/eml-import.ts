@@ -14,12 +14,14 @@ import { EmailReformat } from "./eml-reformat-view";
 import { inspectEmailFiles, retentionReasons, syncHint } from "./eml-status";
 import { excelHint } from "./excel-failure";
 import { MAX_FILES } from "./excel-preview";
+import { verifyTablePages } from "./excel-pages";
+import { OriginalReview } from "./eml-cleanup-view";
 
 const KEY = "yoofloe-email-folder-v1";
 const TRASH = "verified-vault-trash";
-const DELETE = "verified-permanent-delete-v1";
+const DELETE = "review-after-sync-v2";
 type Cleanup = "keep" | "trash" | "delete";
-type MailOptions = { files: boolean; excel: boolean; cleanup: Cleanup; format: MailFormat };
+type MailOptions = { files: boolean; excel: boolean; cleanup: Cleanup; format: MailFormat; cleanupLogos?: boolean };
 const textOnly = (): MailOptions => ({ files: false, excel: false, cleanup: "keep", format: defaultFormat() });
 function readFormat(raw: unknown): MailFormat {
   const options = defaultFormat();
@@ -32,7 +34,7 @@ function readFormat(raw: unknown): MailFormat {
   return options;
 }
 const savedMode = (mode: Cleanup) => mode === "delete" ? DELETE : mode === "trash" ? TRASH : "keep";
-const readMode = (mode: unknown): Cleanup => mode === DELETE ? "delete" : mode === TRASH ? "trash" : "keep";
+const readMode = (mode: unknown): Cleanup => mode === DELETE || mode === "verified-permanent-delete-v1" ? "delete" : mode === TRASH ? "trash" : "keep";
 const MAX_BYTES = 25 * 1024 * 1024;
 const READY_MS = 3500;
 const isEmail = (file: TAbstractFile): file is TFile => file instanceof TFile && /\.eml$/i.test(file.name);
@@ -77,7 +79,6 @@ export class EmailImporter {
   private failed = 0;
   private created = 0;
   private trashed = 0;
-  private deleted = 0;
   private retained = 0;
   private readonly reasons = new Set<string>();
   private closed = false;
@@ -116,7 +117,9 @@ export class EmailImporter {
         const files = "files" in saved && saved.files === true;
         const excel = "excel" in saved && saved.excel === true;
         const format = readFormat("format" in saved ? saved.format : undefined);
-        this.watch(folder, { files, excel, format, cleanup: files && "cleanup" in saved ? readMode(saved.cleanup) : "keep" }, created);
+        const cleanup = files && "cleanup" in saved ? readMode(saved.cleanup) : "keep";
+        const cleanupLogos = format.hideLogos && cleanup === "trash" && "cleanupLogos" in saved && saved.cleanupLogos === true;
+        this.watch(folder, { files, excel, format, cleanup, cleanupLogos }, created);
       }
       else {
         await this.setFolder(null);
@@ -134,7 +137,8 @@ export class EmailImporter {
     const files = settings.files === true, excel = settings.excel === true;
     const cleanup = files && (settings.cleanup === "trash" || settings.cleanup === "delete") ? settings.cleanup : "keep";
     const format = readFormat(settings.format);
-    const value = folder && created !== null ? { path, created, files, excel, format, cleanup: savedMode(cleanup) } : null;
+    const cleanupLogos = cleanup === "trash" && format.hideLogos && settings.cleanupLogos === true;
+    const value = folder && created !== null ? { path, created, files, excel, format, cleanupLogos, cleanup: savedMode(cleanup) } : null;
     try {
       this.app.saveLocalStorage(KEY, value);
       if (JSON.stringify(this.app.loadLocalStorage(KEY) ?? null) !== JSON.stringify(value)) throw Error();
@@ -144,7 +148,7 @@ export class EmailImporter {
       new Notice("Email watching stopped. The new setting could not be saved. Check local storage before restarting.");
       return;
     }
-    this.watch(folder, { files, excel, format, cleanup }, created);
+    this.watch(folder, { files, excel, format, cleanup, cleanupLogos }, created);
     if (folder && !value) {
       new Notice("Folder creation time unavailable. Automatic email notes are on for this session only.");
       return;
@@ -152,12 +156,13 @@ export class EmailImporter {
     new Notice(folder ? "Automatic email notes enabled on this device." : "Automatic email notes turned off.");
   }
   private cleanupAllowed(mode: Cleanup): boolean {
-    if (!this.folder || !this.options.files || this.options.cleanup !== mode || mode === "keep") return false;
+    if (!this.folder || !this.options.files || this.options.cleanup !== mode || mode !== "trash") return false;
     const saved: unknown = this.app.loadLocalStorage(KEY);
     if (this.folderCreated === null) return saved == null;
     return !!saved && typeof saved === "object" && "path" in saved && saved.path === folderPath(this.folder) &&
       "created" in saved && saved.created === this.folderCreated && "files" in saved && saved.files === true &&
       ("excel" in saved && saved.excel === true) === this.options.excel && "cleanup" in saved && saved.cleanup === savedMode(mode) &&
+      ("cleanupLogos" in saved && saved.cleanupLogos === true) === !!this.options.cleanupLogos &&
       JSON.stringify(readFormat("format" in saved ? saved.format : undefined)) === JSON.stringify(this.options.format);
   }
   private watch(folder: TFolder | null, options = textOnly(), created: number | null = null): void {
@@ -174,7 +179,7 @@ export class EmailImporter {
     this.questionNotice?.hide();
     this.questionNotice = undefined;
     this.duplicates = this.reused = 0;
-    this.created = this.failed = this.trashed = this.deleted = this.retained = 0;
+    this.created = this.failed = this.trashed = this.retained = 0;
     if (folder) for (const file of folder.children) {
       if (isEmail(file) && !this.matches.alreadyHandled(file)) this.changed(file);
     }
@@ -201,10 +206,9 @@ export class EmailImporter {
         (this.duplicates ? ` · Exact duplicates skipped · ${this.duplicates}` : "") +
         (this.reused ? ` · Attachments reused · ${this.reused}` : "") +
         (this.trashed ? ` · Originals in vault trash · ${this.trashed}` : "") +
-        (this.deleted ? ` · Originals permanently deleted · ${this.deleted}` : "") +
         (this.retained ? ` · Originals kept · ${this.retained}. ${[...this.reasons].join(". ")}. Choose Check email files for details.` : "") +
         (this.failed ? `. Could not import ${this.failed}. Choose Convert email to Markdown to retry individually.` : ""));
-      this.duplicates = this.reused = this.created = this.failed = this.trashed = this.deleted = this.retained = 0;
+      this.duplicates = this.reused = this.created = this.failed = this.trashed = this.retained = 0;
       this.reasons.clear();
       if (this.questions.size && this.notifyReview) this.offerReview();
       return;
@@ -265,7 +269,10 @@ export class EmailImporter {
       if (approved && source !== approved.sha) return problem("The email changed. Review it again.");
       const output = new EmailFiles(this.vault, current, this.pending);
       const result = await emailPackage(bytes,
-        files ? subject => output.directory(path, subject, source) : undefined, cleanup !== "keep", excel, current, format);
+        files ? subject => output.directory(path, subject, source) : undefined, cleanup !== "keep", excel, current, format,
+        path.slice(0, path.lastIndexOf("/") + 1));
+      const eligible = result.canTrash || result.verifiedContent && !result.previewPartial &&
+        !!result.omittedLogos && !!this.options.cleanupLogos && format.hideLogos;
       const stamp = { source, id: await messageKey(result.messageId) };
       const reused = await output.reuse(result, this.assetCache);
       const markdown = stampMail(result.markdown, stamp);
@@ -283,8 +290,9 @@ export class EmailImporter {
           return prior;
         };
         const match = await this.matches.find(file, stamp, markdown, to,
-          !result.skipped && !result.omittedLogos && !result.previewPartial && output.allPresent(result.assets), current,
-          result.canTrash && !occupied, classic);
+          !result.skipped && !result.omittedLogos && !result.previewPartial && output.allPresent(result.assets) &&
+            (!result.pages.length || await verifyTablePages(this.vault, result.pages, current, false)), current,
+          eligible && !occupied, classic);
         if (!current()) return "skipped";
         if (match?.exact && output.allPresent(result.assets)) {
           const saved = this.vault.getFileByPath(match.path);
@@ -312,27 +320,29 @@ export class EmailImporter {
         if (await exists()) return conflict();
         output.assertReady();
       }
+      if (result.pages.length) {
+        if (!await verifyTablePages(this.vault, result.pages, current, true))
+          return problem("Could not verify the table pages. The original email is kept.");
+        if (await exists()) return conflict();
+        output.assertReady();
+      }
       const note = await this.vault.create(to, markdown);
       output.committed();
       await this.matches.created(note, markdown, stamp);
       if (current() && note.stat) this.matches.remember(file, note);
       if (current()) this.questions.delete(path);
       if (!manual) this.reused += reused;
-      if (cleanup !== "keep" && result.canTrash && !result.skipped && current()) {
+      if (cleanup === "trash" && eligible && !result.skipped && current()) {
         try {
-          await output.cleanupAfterVerification(file, bytes, note, to, markdown, result.assets, cleanup,
+          await output.trashAfterVerification(file, bytes, note, to, markdown, result.assets, result.pages,
             () => this.cleanupAllowed(cleanup));
-          if (revision === this.revision) {
-            if (cleanup === "delete") this.deleted++;
-            else this.trashed++;
-          }
+          if (revision === this.revision) this.trashed++;
         } catch {
-          if (this.live) new Notice(cleanup === "delete"
-            ? "Note saved. Permanent deletion was not confirmed. Check the original email. No retry was made."
-            : "Note saved. Could not confirm the original is in vault trash. Check the email and its files.");
+          if (this.live) new Notice("Note saved. Could not confirm the original is in vault trash. Check the email and its files.");
         }
       } else {
         const reasons = retentionReasons(result, cleanup !== "keep");
+        if (cleanup === "delete" && eligible) reasons.push("Waiting for copy verification and approval in Clean up original emails");
         if (manual && reasons.length) new Notice(reasons.join(". ") + ". Original email kept.");
         else if (reasons.length && revision === this.revision) {
           this.retained++;
@@ -434,7 +444,7 @@ export class EmailImporter {
         .addToggle(toggle => toggle.setValue(format[key]).onChange(enabled => { format[key] = enabled; }));
     }
     new Setting(body).setName("Excel tables in note")
-      .setDesc("Visible values travel with the note. A partial preview keeps the original email.")
+      .setDesc("Export visible saved values. Large tables open in linked Markdown pages.")
       .addToggle(toggle => toggle.setValue(options.excel).onChange(enabled => { options.excel = enabled; }));
     new Setting(body).setName("Save attachments and inline images").setDesc("Excel originals require separate sync settings.")
       .addToggle(toggle => toggle.setValue(options.files).onChange(enabled => {
@@ -444,8 +454,11 @@ export class EmailImporter {
         updateCleanup?.();
       }));
     const logo = new Setting(body).setName("Skip signature logos")
-      .setDesc("Skip likely logos and social icons in signatures. If any are skipped, keep the original email.")
-      .addToggle(toggle => toggle.setValue(format.hideLogos).onChange(enabled => { format.hideLogos = enabled; }));
+      .setDesc("Omit likely logos and social icons. Keep the original unless separately approved.")
+      .addToggle(toggle => toggle.setValue(format.hideLogos).onChange(enabled => {
+        format.hideLogos = enabled;
+        updateCleanup?.();
+      }));
     logo.settingEl.hidden = !options.files;
     const sync = body.createEl("details", { cls: "y-ai-email-detail" });
     sync.createEl("summary", { text: "Excel file missing on another device?" });
@@ -454,14 +467,18 @@ export class EmailImporter {
     if (automatic) {
       body.addClass("y-ai-email-options");
       const setting = new Setting(body).setName("After automatic import");
+      const withLogos = new Setting(body).setName("Allow trash after excluding logos")
+        .setDesc("The removed graphics will exist only in the original email in trash.")
+        .addToggle(toggle => toggle.setValue(!!options.cleanupLogos).onChange(enabled => { options.cleanupLogos = enabled; }));
       setting.settingEl.addClass("y-ai-email-cleanup");
       setting.addDropdown(select => {
-        select.addOptions({ keep: "Keep original", trash: "Move to vault trash", delete: "Delete permanently" });
+        select.addOptions({ keep: "Keep original", trash: "Move to vault trash", delete: "Review after sync" });
         select.selectEl.setAttribute("aria-label", "After automatic import");
         updateCleanup = () => {
           select.setDisabled(!options.files).setValue(options.cleanup);
+          withLogos.settingEl.hidden = !options.files || !format.hideLogos || options.cleanup !== "trash";
           setting.setDesc(!options.files ? "Enable attachment saving to choose how to handle originals." :
-            options.cleanup === "delete" ? "Permanent deletion skips trash and cannot be undone. Sync is not verified." :
+            options.cleanup === "delete" ? "Keep originals until another device verifies the copies and you approve permanent deletion." :
             options.cleanup === "trash" ? "Verified originals move to the vault’s .trash folder." : "The original .eml stays beside the note.");
         };
         updateCleanup();
@@ -477,6 +494,16 @@ export class EmailImporter {
       const picked = path ? this.vault.getFolderByPath(path) : this.vault.getRoot();
       if (picked && this.validFolder(picked)) choose(picked);
     }, this.folder ? folderPath(this.folder) : "");
+    this.modal.open();
+  }
+  cleanupMenu(folder?: TFolder, receiver = false): void {
+    if (!this.live) return;
+    if (!folder) { this.chooseFolder(picked => this.cleanupMenu(picked, receiver)); return; }
+    if (!this.validFolder(folder)) { new Notice("Choose a regular email folder."); return; }
+    this.modal?.close();
+    const revision = this.revision;
+    this.modal = new OriginalReview(this.app, folder, receiver, () => this.live && revision === this.revision,
+      () => this.lock(), () => this.release());
     this.modal.open();
   }
   formatMenu(restore = false): void {
@@ -562,10 +589,10 @@ export class EmailImporter {
     let batch = 0;
     this.dialog(plan.retry ? "Retry Excel conversion?" : "Add Excel tables?", [
       plan.path,
-      plan.retry ? "Retry missing tables only. Existing tables and annotations stay in place." :
-        "Append visible saved values to this note. Large workbooks may show a limited preview.",
+      plan.rebuild ? "Rebuild the earlier partial section from all listed workbooks. A plain text backup in the plugin folder may sync." :
+        plan.retry ? "Retry missing tables only. Existing tables and annotations stay in place." : "Append visible saved values to this note.",
       ...(plan.usesEmail ? ["For missing files, read the matching original email after verifying its fingerprint. No attachments will be written."] : []),
-      "Local processing only. Original files stay unchanged."],
+      "Large tables use linked Markdown pages. Local processing only. Original files stay unchanged."],
     [[plan.retry ? "Retry conversion" : "Add tables", () => {
       if (!this.lock()) return;
       const progress = this.modal = new Modal(this.app);
@@ -583,6 +610,8 @@ export class EmailImporter {
         if (!this.live) return;
         if (!cancelled) progress.close();
         if (status === "review") { new Notice("Could not verify the saved tables. Check the note before trying again."); return; }
+        if (status === "mismatch") { new Notice("Workbook values differ from the earlier table. Check the original. Note unchanged."); return; }
+        if (status === "backup" || status === "pages") { new Notice("Could not verify the backup or linked pages. Note unchanged."); return; }
         if (cancelled) { new Notice("Conversion stopped. Check the note before retrying."); return; }
         if (status === "ok") { new Notice("Excel tables added."); return; }
         if (status === "stale") { new Notice("The note or original changed. Verify the files and start again."); return; }
@@ -595,11 +624,11 @@ export class EmailImporter {
           body => body.addClass("y-ai-email-status"));
       }).finally(() => this.release());
     }]], body => {
-      const chooser = count > MAX_FILES ? new Setting(body).setName("Workbooks to convert") : null;
+      const chooser = !plan.rebuild && count > MAX_FILES ? new Setting(body).setName("Workbooks to convert") : null;
       const details = body.createEl("details", { cls: "y-ai-email-detail" });
       const display = () => {
         const from = batch * MAX_FILES;
-        const names = plan.names.slice(from, Math.min(from + MAX_FILES, count));
+        const names = plan.names.slice(from, plan.rebuild ? count : Math.min(from + MAX_FILES, count));
         details.empty();
         details.open = true;
         details.createEl("summary", { text: names.length + (names.length === 1 ? " workbook" : " workbooks") });
@@ -633,22 +662,25 @@ export class EmailImporter {
         "Convert .eml files locally. Matching files can share attachments. Review uncertain matches before importing.",
         ...(editing ? [] : ["This replaces the previous folder on this device."])],
       [[editing ? "Save changes" : "Enable on this device", () => {
-        if (options.cleanup === "keep" || editing && this.options.cleanup === options.cleanup) { apply(); return; }
+        if (options.cleanup === "keep" || editing && this.options.cleanup === options.cleanup &&
+          !(options.cleanupLogos && !this.options.cleanupLogos)) { apply(); return; }
         if (options.cleanup === "delete") {
-          this.dialog("Permanently delete original emails?", [folderLabel(folder),
-            "After verification, each automatically converted .eml in this folder will be deleted immediately without using trash. This includes existing emails without notes.",
-            "This cannot be undone. A synced deletion may affect other devices. Local files are checked, but sync is not verified. Keep a separate backup."],
-          [["Enable permanent deletion", apply]], undefined, true);
+          this.dialog("Review originals after sync?", [folderLabel(folder),
+            "The original remains in place until you verify copies on another device and approve removal."],
+          [["Enable review", apply]]);
           return;
         }
         this.dialog("Move original emails to trash?", [folderLabel(folder),
           "After a successful automatic import, the original .eml goes to the vault’s .trash folder. This also applies to existing emails without notes.",
+          ...(options.cleanupLogos && options.format.hideLogos ? ["This includes messages where signature graphics were excluded."] : []),
           "Only local copies are verified. Moving a synced original may remove it on other devices. Keep an independent backup."],
         [["Enable move to trash", apply]]);
       }]], body => this.fileOptions(body, options, true));
       return;
     }
     const choices: [string, () => void][] = [["Choose folder", () => this.chooseFolder(picked => this.configure(picked))]];
+    choices.push(["Clean up original emails", () => this.cleanupMenu(this.folder ?? undefined)]);
+    choices.push(["Create email sync code", () => this.cleanupMenu(undefined, true)]);
     choices.push(["Improve email formatting", () => this.formatMenu()]);
     choices.push(["Restore email formatting", () => this.formatMenu(true)]);
     choices.push(["Organize email folders", () => this.organizer.open()]);
@@ -660,7 +692,7 @@ export class EmailImporter {
     }
     this.dialog("Automatic email notes", [this.folder ? "On · " + folderLabel(this.folder) : "Off on this device",
       this.folder ? (this.options.files ? "Attachments on" : "Files off") + (this.options.excel ? " · Excel tables on" : " · Excel tables off") + (this.options.cleanup === "delete" ?
-        " · Originals deleted permanently" : this.options.cleanup === "trash" ? " · Originals go to vault trash" : " · Originals kept") :
+        " · Review after sync" : this.options.cleanup === "trash" ? " · Originals go to vault trash" : " · Originals kept") :
         "Choose the folder where you save .eml files on this device. Other devices can read the synced Markdown notes."], choices,
       body => body.addClass("y-ai-email-hub"));
   }

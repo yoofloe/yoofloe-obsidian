@@ -18,7 +18,7 @@ conversion in a shared vault. The note and files follow your vault's sync, shari
 
 From 0.9.45, formatting preferences are local to the importing device. Formatting uses local rules.
 Collapsed sections remain part of the Markdown and can be searched and shared. The optional logo filter
-can omit signature images on new imports and retains the original email when it does.
+can omit signature images on new imports. Cleanup after intentional omissions needs a separate opt-in.
 **Check email files** checks generated links against local file metadata on demand. It cannot verify
 the contents of a remote vault or the settings of another device.
 
@@ -45,20 +45,34 @@ be backed up or be included in later AI tasks even if the workbook file itself i
 The choice is off for existing automatic folders until enabled. Review the option on new folder setup and
 manual imports. A locally bundled worker processes the workbook without calling a model or loading remote
 resources. Hidden flags are respected where identified. Visible formulas can include saved results derived
-from hidden data. Check the note before sharing. A limited or failed preview blocks automatic removal of the email.
+from hidden data. Check the note before sharing. A failed conversion blocks automatic removal of the email.
 
 From 0.9.46, local failure hints can include the generated workbook filename and a fixed reason code
 in the synced note. The plugin does not include raw parser errors or cell contents in these hints.
 An approved retry reads the listed workbooks one at a time. If offered, it may also read a matching
 original email beside the note and verify its SHA-256 digest before recovering missing workbook data.
-It only updates the confirmed note. Retries never delete email or write attachment files. No sync
+Retries never delete email or overwrite attachment files. No sync
 setting, mail account, remote service or AI provider is used to retrieve a missing workbook.
 
-Automatic cleanup is a separate device-local choice, off by default. After verification, the selected option
-moves the original to the vault's local `.trash` or permanently deletes it without using trash.
-Permanent deletion requires explicit confirmation, including for previously saved emails without notes.
-This only verifies local files. It cannot confirm sync, and a synced deletion may propagate to other devices.
-Manual imports always keep the original. Keeping a separate backup is recommended.
+From 0.9.47, large spreadsheet tables can create linked Markdown pages under **Excel tables**.
+They contain the same kind of sensitive values as inline tables. Rebuilding an earlier partial section
+saves a plain text backup under `plugins/yoofloe/email-table-backups/` in your configuration folder.
+Backups can sync with plugin files and persist until removed.
+
+Automatic cleanup is device-local and off by default. Verified new originals can move to vault trash.
+Manual imports always keep the original. The former immediate permanent mode now waits for review.
+A manual cleanup scan reads original messages, sibling notes and linked files locally. Selected originals
+are rechecked before removal. A deletion can propagate to other devices. Keep a separate backup.
+
+**Create email sync code** reads saved notes and linked files in the chosen folder on the receiving
+device. Approval creates one Markdown check file under **Yoofloe/Email checks**. The file contains
+a timestamp, random salt, a salted installation fingerprint and salted export fingerprints.
+It does not include message bodies, contact details or source filenames. Its existence, size and
+timestamp can be visible through sync. The random local installation identifier is stored per vault
+on each participating installation. Resetting local storage can change that identity.
+After the file syncs, the other installation can use the code for 24 hours. The file stays until
+you remove it. Only a separate confirmation can permanently remove originals. A matching snapshot
+does not authenticate a device or guarantee a recoverable backup.
 
 ## Note tools
 

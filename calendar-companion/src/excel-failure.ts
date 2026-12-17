@@ -8,10 +8,10 @@ const hints = {
   unsupported: "This workbook format is unsupported. Save a standard XLSX copy.",
   runtime: "This device cannot run the required local preview. Try another device with the workbook.",
   parse: "Could not read the spreadsheet. Try exporting it as a new XLSX file.",
-  empty: "No visible saved values in the preview range. Check the first 16 sheets, hidden rows and cached formula results.",
+  empty: "No visible saved values found. Check hidden rows and cached formula results.",
   timeout: "Local conversion timed out. Retry or use a smaller workbook.",
   cancelled: "Conversion stopped. The saved note is unchanged.",
-  budget: "Not enough preview space remains. Use a smaller workbook or a shorter note.",
+  budget: "The complete tables exceed the safe output limit. Split the workbook and try again.",
   partial: "Only part of this workbook is shown. Check the original for all values.",
   worker: "The local preview worker stopped unexpectedly. Retry the conversion.",
   limit: "The workbook batch limit was reached. Retry the remaining files.",
@@ -19,7 +19,6 @@ const hints = {
   unreadable: "Could not read this file. Wait for sync and check file access.",
   changed: "The note or workbook changed. Review it again before retrying.",
   extraction: "The workbook could not be extracted safely. Check the original email.",
-  reduced: "Large workbook preview. Only a limited range of values is shown.",
 } as const;
 export type ExcelCode = keyof typeof hints;
 export type ExcelIssue = { path: string; code: ExcelCode };

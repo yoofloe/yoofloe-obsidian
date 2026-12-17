@@ -28,7 +28,13 @@ function setup(DecompressionStream) {
   vm.runInNewContext(built.outputFiles[0].text, box);
   return box.module.exports;
 }
-const {prepareLargeWorkbook, checkWorkbook} = setup(stream);
+const {workbookWindows, checkWorkbook} = setup(stream);
+async function prepareLargeWorkbook(bytes,windows=workbookWindows) {
+  const parts=[];
+  for await (const piece of windows(bytes)) parts.push(piece);
+  assert.equal(parts.length,1);
+  return parts[0];
+}
 const MiB=1024*1024;
 const ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 
@@ -78,12 +84,16 @@ test('35,000 × 6 narrow-sheet preview bounds XML for both large declarations an
     const data=sample(compressed,{[key]:()=>large});
     assert.equal(data.byteLength>8*MiB,!compressed);
     assert.throws(()=>checkWorkbook(data,'xlsx'),{code:compressed?'expanded':'size'});
-    const preview=await prepareLargeWorkbook(data);
-    assert(preview.byteLength<300*1024);
-    checkWorkbook(preview,'xlsx');
-    const book=read(new Uint8Array(preview),{type:'array'}), sheet=book.Sheets['배송'];
-    assert.equal(sheet.A1.v,'Item 0');assert.equal(sheet.F512.v,'Item 5');
-    assert(!sheet.F513);
+    let count=0;
+    for await (const preview of workbookWindows(data)) {
+      assert(preview.byteLength<1024*1024);
+      checkWorkbook(preview,'xlsx');
+      const book=read(new Uint8Array(preview),{type:'array'}), sheet=book.Sheets['배송'];
+      assert.equal(sheet['A'+(count+1)].v,'Item 0');
+      count+=Object.keys(sheet).filter(k=>/^A\d+$/.test(k)).length;
+      assert.equal(sheet['F'+count].v,'Item 5');
+    }
+    assert.equal(count,35000);
   }
 });
 
@@ -129,6 +139,6 @@ test('streamed length, CRC, protected files, unsupported runtimes and hard limit
     });
     await assert.rejects(prepareLargeWorkbook(bad),{code:field==='too large'?'expanded':field==='encrypted'?'protected':'invalid'});
   }
-  await assert.rejects(setup(undefined).prepareLargeWorkbook(bytes),{code:'runtime'});
+  await assert.rejects(prepareLargeWorkbook(bytes,setup(undefined).workbookWindows),{code:'runtime'});
   await assert.rejects(prepareLargeWorkbook(new ArrayBuffer(20*MiB+1)),{code:'size'});
 });

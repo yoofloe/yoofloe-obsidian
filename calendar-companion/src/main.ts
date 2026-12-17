@@ -74,6 +74,8 @@ export default class YoofloeAiPlugin extends Plugin {
     this.addCommand({ id: "restore-email", name: "Restore email formatting", icon: "history", callback: () => this.email?.formatMenu(true) });
     this.addCommand({ id: "check-email-files", name: "Check email files", icon: "file-check", callback: () => void this.email?.checkFiles() });
     this.addCommand({ id: "retry-excel", name: "Retry Excel conversion", icon: "refresh-cw", callback: () => void this.email?.retryExcel() });
+    this.addCommand({ id: "cleanup-email-originals", name: "Clean up original emails", icon: "mail-check", callback: () => this.email?.cleanupMenu() });
+    this.addCommand({ id: "verify-email-copies", name: "Create email sync code", icon: "file-check", callback: () => this.email?.cleanupMenu(undefined, true) });
     this.addRibbonIcon("sparkles", "Yoofloe", () => this.openWorkspace());
     if (this.app.workspace) {
       const email = this.email = new EmailImporter(this.app);
@@ -113,6 +115,7 @@ export default class YoofloeAiPlugin extends Plugin {
         if (file instanceof TFolder) {
           menu.addItem(item => item.setTitle("Automatic email notes").setIcon("folder-input").onClick(() => email.configure(file)));
           menu.addItem(item => item.setTitle("Review email duplicates").setIcon("copy-check").onClick(() => email.reviewDuplicates(file)));
+          menu.addItem(item => item.setTitle("Clean up original emails").setIcon("mail-check").onClick(() => email.cleanupMenu(file)));
           menu.addItem(item => item.setTitle("Improve email formatting").setIcon("text").onClick(() => email.formatNotes(file)));
         }
         if (file instanceof TFolder && file.name === "Email files")
