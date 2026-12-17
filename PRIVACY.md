@@ -16,6 +16,10 @@ images and documents are also saved in an **Email files** subfolder. New folder 
 email subject to anyone with access to filenames or sync metadata. Review these settings before enabling
 conversion in a shared vault. The note and files follow your vault's sync, sharing, backup, search and subsequent AI access settings.
 
+Yoofloe checks indexed folder names locally to offer cleanup of older email attachment folders.
+Opening the review reads matching email notes. Only your approval starts renaming folders and updating links.
+This operation leaves the original emails, import options and attachment contents unchanged.
+
 Automatic cleanup is a separate device-local choice, off by default. After verification, the selected option
 moves the original to the vault's local `.trash` or permanently deletes it without using trash.
 Permanent deletion requires explicit confirmation, including for previously saved emails without notes.

@@ -3,6 +3,7 @@ import { validTaskPath, type TaskPolicy } from "./agent-policy";
 import { VaultFolderPicker } from "./folder-picker";
 import { EmailFiles, type PartialMailFolder } from "./eml-files";
 import { planEmailRename } from "./eml-rename";
+import { EmailOrganizer } from "./eml-batch-view";
 
 const KEY = "yoofloe-email-folder-v1";
 const TRASH = "verified-vault-trash";
@@ -32,6 +33,7 @@ class EmailPicker extends FuzzySuggestModal<TFile> {
 
 /** Local, explicit file import. No dependency on an AI workspace, provider or synced plugin settings. */
 export class EmailImporter {
+  readonly organizer: EmailOrganizer;
   private readonly vault;
   private readonly policy: TaskPolicy;
   private folder: TFolder | null = null;
@@ -52,6 +54,7 @@ export class EmailImporter {
 
   constructor(private readonly app: App) {
     this.vault = app.vault;
+    this.organizer = new EmailOrganizer(app, () => this.live);
     this.policy = { configDir: this.vault.configDir, sourcePath: null, folder: "", readScope: "current", writeScope: "current", mode: "ask", excluded: [] };
   }
   private get live() { return !this.closed && this.app.vault === this.vault; }
@@ -370,6 +373,7 @@ export class EmailImporter {
       }, this.folder ? folderPath(this.folder) : "");
       this.modal.open();
     }]];
+    choices.push(["Organize email folders", () => this.organizer.open()]);
     if (this.folder) {
       const selected = this.folder;
       choices.unshift(["Import options", () => this.configure(selected)]);
@@ -380,5 +384,5 @@ export class EmailImporter {
         " · Originals deleted permanently" : this.options.cleanup === "trash" ? " · Originals go to vault trash" : " · Originals kept") :
         "Choose the folder where you save .eml files on this device. Other devices can read the synced Markdown notes."], choices);
   }
-  dispose(): void { this.closed = true; this.watch(null); this.pending.clear(); this.modal?.close(); this.modal = undefined; }
+  dispose(): void { this.closed = true; this.watch(null); this.pending.clear(); this.organizer.dispose(); this.modal?.close(); this.modal = undefined; }
 }

@@ -67,6 +67,18 @@
 .yoofloe-ai .y-ai-chat-tools[hidden], .yoofloe-ai .y-ai-jump-slot[hidden], .yoofloe-ai .y-ai-jump-latest[hidden] { display:none; }
 .y-ai-note-path { white-space:normal; overflow-wrap:anywhere; user-select:text; }
 .y-ai-email-options { container: y-email / inline-size; }
+.modal.y-ai-email-batch { width:min(36rem,100%); max-height:90dvh; display:flex; flex-direction:column; }
+.y-ai-email-batch .modal-content { display:flex; flex-direction:column; min-height:0; gap:0.65rem; overflow:auto; overflow-wrap:anywhere; }
+.y-ai-email-batch .modal-content > p { margin:0; font-size:var(--font-ui-small); color:var(--text-muted); }
+.y-ai-email-batch .y-ai-email-batch-panel { min-height:min(7rem,25dvh); overflow:auto; overscroll-behavior:contain; }
+.y-ai-email-batch .y-ai-email-batch-panel:empty { display:none; }
+.y-ai-email-batch .y-ai-email-batch-row { display:grid; gap:3px; padding:0.65rem 0; border-top:1px solid var(--background-modifier-border); font-size:var(--font-ui-small); user-select:text; }
+.y-ai-email-batch .y-ai-email-batch-row > span { color:var(--text-muted); }
+.y-ai-email-batch .y-ai-email-batch-row > .y-ai-email-target { color:var(--text-accent); }
+.y-ai-email-batch details > summary { cursor:pointer; padding-block:0.5rem; }
+.y-ai-email-batch .modal-button-container { flex:none; margin-top:0; display:flex; flex-wrap:wrap; gap:6px; }
+.y-ai-email-batch button { white-space:normal; overflow-wrap:anywhere; height:auto; min-height:var(--input-height); max-width:100%; }
+.is-mobile .y-ai-email-batch button { min-height:44px; }
 @container y-email (max-width: 430px) {
   .y-ai-email-options .y-ai-email-cleanup { flex-direction:column; align-items:stretch; gap:8px; }
   .y-ai-email-cleanup .setting-item-info { margin:0; }

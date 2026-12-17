@@ -26,7 +26,7 @@ export function emailFolderTitle(subject: string, fallback: string): string {
   return name.replace(/[. ]+$/g, "");
 }
 
-export async function availableEmailFolder(vault: Vault, parent: string, title: string): Promise<string> {
+export async function availableEmailFolder(vault: Vault, parent: string, title: string, planned?: Set<string>): Promise<string> {
   // A repeated subject must not merge two unrelated messages, even across case-insensitive devices.
   const children = vault.getFolderByPath(parent)?.children ?? [];
   const key = title.toLowerCase();
@@ -34,6 +34,7 @@ export async function availableEmailFolder(vault: Vault, parent: string, title: 
   for (let i = 1; i <= 10000; i++) {
     const name = i === 1 ? title : title + " (" + i + ")";
     const path = vaultPath(parent + "/" + name, true);
+    if (planned?.has(path.normalize("NFC").toLowerCase())) continue;
     if (i === 1 && !vault.getAbstractFileByPath(path) && !children.some(f => f.name.normalize("NFC").toLowerCase() === key)) {
       if (!await vault.adapter.exists(path, false)) return path;
     } else if (i > 1) {

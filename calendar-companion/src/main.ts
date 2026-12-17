@@ -33,7 +33,7 @@ import { attachmentStore, MAX_ATTACHMENT_BYTES } from "./attachments";
 import { boundedOpenAiDownload, providerFiles } from "./provider-files";
 import { WorkspaceNotePicker } from "./note-picker";
 import { EmailImporter } from "./eml-import";
-import { hasLegacyEmailFolder } from "./eml-rename";
+import { hasLegacyEmailFolder, isLegacyEmailDirectory } from "./eml-rename";
 
 const STORE_URL = "https://play.google.com/store/apps/details?id=com.yoofloe.calendar";
 /** Plugin ID, local secret binding and the Calendar v2/v3 callback stay stable. No startup network requests. */
@@ -67,15 +67,23 @@ export default class YoofloeAiPlugin extends Plugin {
     for (const [mode, name] of shortcuts) this.addCommand({ id: "tool-" + mode, name, callback: () => this.openTools(undefined, mode) });
     this.addCommand({ id: "convert-email", name: "Convert email to Markdown", icon: "mail", callback: () => this.email?.pick() });
     this.addCommand({ id: "auto-email", name: "Automatic email notes", icon: "folder-input", callback: () => this.email?.configure() });
+    this.addCommand({ id: "organize-email-folders", name: "Organize email folders", icon: "folders", callback: () => this.email?.organizer.open() });
     this.addRibbonIcon("sparkles", "Yoofloe", () => this.openWorkspace());
     if (this.app.workspace) {
       const email = this.email = new EmailImporter(this.app);
       this.register(() => email.dispose());
       this.app.workspace.onLayoutReady(() => {
         if (!this.live) return;
-        this.registerEvent(this.app.vault.on("create", file => { if (file instanceof TFile) email.changed(file); }));
+        email.organizer.detect();
+        this.registerEvent(this.app.vault.on("create", file => {
+          if (file instanceof TFile) email.changed(file);
+          else if (file instanceof TFolder && isLegacyEmailDirectory(file.path)) email.organizer.detect();
+        }));
         this.registerEvent(this.app.vault.on("modify", file => { if (file instanceof TFile) email.changed(file); }));
-        this.registerEvent(this.app.vault.on("rename", file => email.changed(file)));
+        this.registerEvent(this.app.vault.on("rename", file => {
+          email.changed(file);
+          if (file instanceof TFolder && isLegacyEmailDirectory(file.path)) email.organizer.detect();
+        }));
         this.registerEvent(this.app.vault.on("delete", file => { if (file instanceof TFolder) email.changed(file); }));
         void email.restore();
       });
@@ -90,6 +98,8 @@ export default class YoofloeAiPlugin extends Plugin {
           menu.addItem(item => item.setTitle("Rename email attachment folder").setIcon("folder-pen").onClick(() => void email.renameFolder(file)));
         if (file instanceof TFolder)
           menu.addItem(item => item.setTitle("Automatic email notes").setIcon("folder-input").onClick(() => email.configure(file)));
+        if (file instanceof TFolder && file.name === "Email files")
+          menu.addItem(item => item.setTitle("Organize email folders").setIcon("folders").onClick(() => email.organizer.open(file)));
         const view = leaf?.view; if (view instanceof MarkdownView && view.file === file) menu.addItem(item => item.setTitle("Yoofloe").setIcon("sparkles").onClick(() => this.openWorkspace(view)));
       }));
       const update = () => this.updateActions();
