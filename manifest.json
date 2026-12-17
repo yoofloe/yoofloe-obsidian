@@ -1,9 +1,9 @@
 {
   "id": "yoofloe",
   "name": "Yoofloe",
-  "version": "0.9.48",
+  "version": "0.9.49",
   "minAppVersion": "1.11.5",
-  "description": "Research, write, and organize notes with your OpenAI API key. Convert emails and Excel attachments to Markdown locally.",
+  "description": "Search, summarize, and edit notes with AI.",
   "author": "Yoofloe",
   "isDesktopOnly": false,
   "authorUrl": "https://yoofloe.com"

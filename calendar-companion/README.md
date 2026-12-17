@@ -3,7 +3,7 @@
 The plugin is a standalone Obsidian Markdown AI workspace for desktop and mobile.
 Yoofloe Calendar and ChronoHUD support optional device-local connections in Obsidian on Android.
 
-See the current [user guide](../README.md), [privacy/data flow notice](../PRIVACY.md),
+See the current [user guide](../docs/guide.md), [privacy/data flow notice](../PRIVACY.md),
 and native protocol modules/tests. Plugin ID `yoofloe`, Inbox, v2/v3 and local secret IDs remain stable.
 Gemini and the historical cloud/MCP plugin are inactive. Do not bundle or revive them implicitly.
 
