@@ -16,6 +16,14 @@ images and documents are also saved in an **Email files** subfolder. New folder 
 email subject to anyone with access to filenames or sync metadata. Review these settings before enabling
 conversion in a shared vault. The note and files follow your vault's sync, sharing, backup, search and subsequent AI access settings.
 
+From 0.9.44, duplicate checks compare nearby email notes and exported attachments locally.
+New email notes include a Markdown comment with SHA-256 digests of the original file and, if present,
+its Message-ID. These identifiers sync with the note and can reveal that two exports match.
+Pending review choices are held in memory. An explicit scan reads eligible messages and notes in the selected
+folder and checks generated attachments under **Email files**. It consults Obsidian's vault link index
+for other references. New imports can share identical files. Only an approved cleanup rewrites existing
+note links and moves duplicate attachments to vault trash. Changes may sync to other devices.
+
 Yoofloe checks indexed folder names locally to offer cleanup of older email attachment folders.
 Opening the review reads matching email notes. Only your approval starts renaming folders and updating links.
 This operation leaves the original emails, import options and attachment contents unchanged.

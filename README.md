@@ -29,8 +29,34 @@ For one message, choose **Yoofloe → Convert email to Markdown** or right-click
 
 Conversion runs locally without AI, a key or a mail account. It includes the subject, sender, date, recipients
 and readable body. Wide tables are split into numbered sections. HTML formatting, complex merged cells
-and interactive links may differ. Existing notes are never updated or overwritten. Use a distinct filename for each message.
+and interactive links may differ. Import never overwrites a note. Use a distinct filename for each message.
 The limits are 25 MiB per email and 2 MiB per generated note. Encrypted messages require a readable export.
+
+### Review duplicates
+
+When importing into the same folder, Yoofloe can recognize an email saved under a different name.
+An automatic skip requires the source SHA-256 recorded on a new-format note, a matching Markdown export
+and verified files for that export. A matching subject alone is insufficient. A name conflict, matching
+Message-ID, matching message text and details, or an edited export can require a decision instead.
+Skipped and uncertain originals stay in place even with automatic deletion enabled.
+
+Choose **Review** in the notice or run **Yoofloe: Review email duplicates**. **Open note** lets you
+inspect a match. **Keep** skips the import for now. **Import separately** creates a new note without
+overwriting an existing one. Both choices preserve the email. Pending decisions are local to the session.
+The watcher can ask again on restart if the original remains in the folder.
+
+For older mail, right-click the folder containing the notes and choose **Review email duplicates**.
+You can also choose **Scan folder** from the command. The scan covers one folder, excluding subfolders.
+Only identical original files count as exact matches. Compare suggested notes manually. The scan never
+deletes emails or merges notes. Unindexed, unsupported or very large items may be skipped.
+
+New imports can link to one shared file under **Email files** after checking the extension, size,
+SHA-256 and actual bytes. Searches are bounded. Keep the referenced folder even if you remove a note.
+For existing copies choose **Review attachments** after the scan. Check each note, the retained file
+and the copy to remove. Wait for sync and check external links before approving on one device.
+**Update links and trash copies** rechecks the files and links, updates the listed notes and moves
+redundant files to vault trash. It never uses permanent deletion. Only indexed links are visible to the
+check. Changed files, shared copies and workbooks awaiting a table retry may be skipped.
 
 ### Excel tables at the end of the email
 

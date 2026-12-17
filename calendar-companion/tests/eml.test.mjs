@@ -47,7 +47,12 @@ function setup() {
   const files = new Map(), writes = [], reads = [], notices = [], timers = new Map();
   let ix=0, stored=null;
   class TFolder {
-    constructor(path){this.path=path;this.ctime=1;this.children=[];files.set(path,this);}
+    constructor(path){
+      this.path=path;this.ctime=1;this.children=[];this.name=path.split('/').pop();
+      this.parent=files.get(path.lastIndexOf('/')>0?path.slice(0,path.lastIndexOf('/')):'/');
+      if(path!=='/')this.parent?.children.push(this);
+      files.set(path,this);
+    }
     isRoot(){return this.path==='/'}
   }
   class TFile {
@@ -62,10 +67,19 @@ function setup() {
     window:{setTimeout:cb=>{timers.set(++ix,cb);return ix},clearTimeout:id=>timers.delete(id)}};
   vm.runInNewContext(bundle.outputFiles[0].text,context);
   const root=new TFolder('/'), folder=new TFolder('Inbox'), child=new TFolder('Inbox/Private');
-  const app={vault:{configDir:'.obsidian',getRoot:()=>root,getFileByPath:p=>files.get(p),getFolderByPath:p=>files.get(p),
+  const app={vault:{configDir:'.obsidian',getRoot:()=>root,
+    getFileByPath:p=>files.get(p) instanceof TFile?files.get(p):null,
+    getFolderByPath:p=>files.get(p) instanceof TFolder?files.get(p):null,
     getAbstractFileByPath:p=>files.get(p),getFiles:()=>assert.fail('automatic import must never enumerate the vault'),
-    adapter:{exists:async p=>files.has(p),stat:async p=>files.get(p) instanceof TFolder ? {type:'folder',ctime:files.get(p).ctime} : {type:'file',...files.get(p)?.stat}},readBinary:async file=>{reads.push(file.path);return plain},
-    create:async(path,text)=>{assert(!files.has(path));files.set(path,{path});writes.push({path,text});return files.get(path)}},
+    adapter:{exists:async p=>files.has(p),stat:async p=>files.get(p) instanceof TFolder ? {type:'folder',ctime:files.get(p).ctime} : {type:'file',...files.get(p)?.stat}},
+    readBinary:async file=>{reads.push(file.path);return file.bytes??plain},
+    read:async file=>file.text??'',
+    create:async(path,text)=>{
+      assert(!files.has(path));
+      const file=new TFile(folder,path.split('/').pop());
+      file.text=text;file.stat.size=Buffer.byteLength(text);writes.push({path,text});return file;
+    }},
+    metadataCache:{getFileCache:file=>({headings:/^## Message\r?$/m.test(file.text??'')?[{level:2,heading:'Message'}]:[]})},
     loadLocalStorage:()=>stored,saveLocalStorage:(_,v)=>{stored=v}};
   const importer=new context.module.exports.EmailImporter(app);
   const drain=async()=>{
@@ -87,10 +101,12 @@ test('disabled by default, device-local catch-up, single-folder events and idemp
   await f.importer.restore();await f.drain();
   for(const other of [new f.TFile(f.child,'Private.eml'),new f.TFile(f.root,'Elsewhere.eml'),new f.TFile(f.folder,'Other.md')])f.importer.changed(other);
   const second=new f.TFile(f.folder,'Next.eml');
+  second.bytes=raw('From: Person <first@example.invalid>\nSubject: Example\n\nSecond message');
+  second.stat.size=second.bytes.byteLength;
   for(let i=0;i<8;i++){second.stat.mtime++;f.importer.changed(second)}
   f.importer.changed(first);await f.drain();
   await f.importer.restore();await f.drain();
-  assert.deepEqual(f.reads,['Inbox/First.EML','Inbox/Next.eml']);
+  assert.deepEqual(f.reads,['Inbox/First.EML','Inbox/Next.eml','Inbox/First.EML']);
   assert.deepEqual(f.writes.map(w=>w.path),['Inbox/First.md','Inbox/Next.md']);
   assert.match(f.writes[0].text,/Just a message/);
   assert.equal(f.files.get(first.path),first);
@@ -104,31 +120,230 @@ function attachmentFixture(mime='text/plain', name='report.txt', subject='Local 
   const original = new f.TFile(f.folder,'New.eml');
   original.stat.size=content.byteLength;
   const disk=new Map([[original.path,content]]), bin=[], trash=[],deleted=[];
-  vault.getFolderByPath=path=>f.files.get(path) instanceof f.TFolder?f.files.get(path):null;
   vault.createFolder=async path=>new f.TFolder(path);
   vault.readBinary=async file=>disk.get(file.path).slice(0);
+  vault.read=async file=>new TextDecoder().decode(disk.get(file.path));
+  const setBytes=(file,bytes)=>{
+    file.stat.size=bytes.byteLength;
+    disk.set(file.path,bytes.slice(0));
+    if(file.path.endsWith('.md'))file.text=new TextDecoder().decode(bytes);
+    return file;
+  };
   const save=(path,bytes)=>{
     assert(!f.files.has(path));
-    const file={path,stat:{size:bytes.byteLength,mtime:10}};
-    f.files.set(path,file);disk.set(path,bytes.slice(0));return file;
+    const file=new f.TFile(vault.getFolderByPath(path.slice(0,path.lastIndexOf('/'))),path.split('/').pop());
+    file.stat.mtime=10;
+    return setBytes(file,bytes);
   };
   vault.createBinary=async(path,data)=>{bin.push(path);return save(path,data)};
   vault.create=async(path,text)=>{f.writes.push({path,text});return save(path,rawExact(text))};
   vault.adapter.trashLocal=async path=>{
+    trash.push(path);
     assert.equal(f.files.get(path),original);assert.equal(f.writes.length,1);
-    trash.push(path);f.files.delete(path);
+    f.files.delete(path);
   };
   vault.adapter.remove=async path=>{
+    deleted.push(path);
     assert.equal(f.files.get(path),original);assert.equal(f.writes.length,1);
-    deleted.push(path);f.files.delete(path);
+    f.files.delete(path);
   };
   const rawExact=text=>new TextEncoder().encode(text).buffer;
   const start=async(files=true,remove=true)=>{
     const cleanup=typeof remove==='string'?remove:remove?'trash':'keep';
     await f.importer.setFolder(f.folder,{files,cleanup});await f.drain();
   };
-  return {...f,vault,bin,trash,deleted,original,disk,start};
+  const addMail=(name,transform=text=>text)=>{
+    const text=new TextDecoder().decode(disk.get(original.path));
+    return save('Inbox/'+name,rawExact(transform(text)));
+  };
+  return {...f,vault,bin,trash,deleted,original,disk,start,setBytes,addMail};
 }
+
+const bytesOf = text => new TextEncoder().encode(text).buffer;
+const textOf = bytes => new TextDecoder().decode(bytes);
+const noCleanup = f => {
+  assert.deepEqual(f.deleted,[]);
+  assert.deepEqual(f.trash,[]);
+  assert.equal(f.files.get(f.original.path),f.original);
+};
+
+test('a renamed exact duplicate reuses the verified note and attachments, even with permanent cleanup enabled',async()=>{
+  const f=attachmentFixture();
+  await f.start(true,'keep');
+  const copy=f.addMail('Renamed.eml');
+  await f.start(true,'delete');
+  assert.equal(f.importer.questions.size,0);
+  assert.equal(f.writes.length,1);
+  assert.equal(f.bin.length,1);
+  assert(f.notices.some(s=>s.includes('Exact duplicates skipped')));
+  assert.equal(f.files.get(copy.path),copy);
+  noCleanup(f);
+});
+
+test('same message ID with changed body waits for a decision, then keeps both originals',async()=>{
+  for(const separate of [false,true]){
+    const f=attachmentFixture();
+    const input='Message-ID: <test-123@example.invalid>\r\n'+textOf(f.disk.get(f.original.path));
+    f.setBytes(f.original,bytesOf(input));
+    await f.start(true,'keep');
+    const copy=f.addMail('Revised.eml',s=>s.replace('Body','Revised body'));
+    await f.start(true,'delete');
+    const question=f.importer.questions.get(copy.path);
+    assert(question);assert.equal(question.match.exact,false);
+    assert.match(question.match.reason,/message[- ]id/i);
+    assert(f.notices.some(s=>s.includes('Review email duplicates')));
+    assert.equal(f.writes.length,1);assert.equal(f.bin.length,1);
+    await f.importer.decide(question,separate);await f.drain();
+    assert.equal(f.importer.questions.size,0);
+    assert.equal(f.writes.length,separate?2:1);
+    if(separate){
+      assert.match(f.writes[1].text,/Revised body/);
+      assert.equal(f.writes[1].path,'Inbox/Revised.md');
+      assert(f.writes[1].text.includes('[['+f.bin[0]+']]'));
+    }
+    assert.equal(f.bin.length,1);
+    assert.equal(f.files.get(copy.path),copy);
+    noCleanup(f);
+  }
+});
+
+test('legacy Markdown without an original digest can only trigger review',async()=>{
+  const f=attachmentFixture();
+  const old=await emailMarkdown(f.disk.get(f.original.path));
+  const note=f.setBytes(new f.TFile(f.folder,'Earlier.md'),bytesOf(old));
+  await f.start(true,'delete');
+  const question=f.importer.questions.get(f.original.path);
+  assert(question);assert.equal(question.match.path,note.path);
+  assert.equal(question.match.exact,false);
+  assert.equal(f.writes.length,0);assert.equal(f.bin.length,0);
+  assert.equal(await f.vault.read(note),old);
+  noCleanup(f);
+});
+
+test('an occupied path requires approval and a separate note, never overwriting or deleting either file',async()=>{
+  const f=attachmentFixture();
+  const note=f.setBytes(new f.TFile(f.folder,'New.md'),bytesOf('Personal notes'));
+  await f.start(true,'delete');
+  const question=f.importer.questions.get(f.original.path);
+  assert(question);assert.equal(question.match.path,note.path);
+  assert.equal(f.writes.length,0);assert.equal(f.bin.length,0);
+  await f.importer.decide(question,true);await f.drain();
+  assert.equal(f.writes.length,1);assert.notEqual(f.writes[0].path,note.path);
+  assert.equal(await f.vault.read(note),'Personal notes');
+  assert.equal(f.bin.length,1);
+  noCleanup(f);
+});
+
+test('matching subjects do not merge different messages and only identical attachment bytes share a file',async()=>{
+  const f=attachmentFixture();
+  f.addMail('Second.eml',s=>s.replace('Body','Follow-up').replace('report.txt','renamed.txt'));
+  f.addMail('Third.eml',s=>s.replace('Body','Separate details').replace(encoded('Attachment data'),encoded('Attachment edit')));
+  await f.start(true,'keep');
+  assert.equal(f.importer.questions.size,0);
+  assert.equal(f.writes.length,3);assert.equal(f.bin.length,2);
+  assert.equal(textOf(f.disk.get(f.bin[0])),'Attachment data');
+  assert.equal(textOf(f.disk.get(f.bin[1])),'Attachment edit');
+  assert(f.writes[0].text.includes('[['+f.bin[0]+']]'));
+  assert(f.writes[1].text.includes('[['+f.bin[0]+']]'));
+  assert.match(f.writes[1].text,/renamed\.txt/);
+  assert(f.writes[2].text.includes('[['+f.bin[1]+']]'));
+  noCleanup(f);
+});
+
+test('two identical parts in one message retain both labels but write one verified file',async()=>{
+  const f=attachmentFixture();
+  const mail=textOf(f.disk.get(f.original.path));
+  const part=mail.slice(mail.indexOf('--example\r\nContent-Type: text/plain\r\nContent-Disposition:'),mail.indexOf('--example--'));
+  assert(part.includes('report.txt'));
+  f.setBytes(f.original,bytesOf(mail.replace('--example--',part.replace('report.txt','copy.txt')+'--example--')));
+  await f.start(true,'keep');
+  assert.equal(f.bin.length,1);assert.equal(f.writes.length,1);
+  assert.match(f.writes[0].text,/report\.txt/);assert.match(f.writes[0].text,/copy\.txt/);
+  assert.equal(f.writes[0].text.split('[['+f.bin[0]+']]').length,3);
+  noCleanup(f);
+});
+
+test('cached matches never hide edits made to saved notes or attachments with unchanged size and timestamp',async()=>{
+  for(const target of ['attachment','note']){
+    const f=attachmentFixture();
+    await f.start(true,'keep');
+    const copy=f.addMail('Renamed.eml');
+    f.importer.changed(copy);await f.drain();
+    assert.equal(f.importer.questions.size,0);
+    const path=target==='note'?f.writes[0].path:f.bin[0];
+    const data=new Uint8Array(f.disk.get(path));
+    data[data.length-1]^=1;
+    const changed=f.addMail('Another.eml');
+    await f.start(true,'delete');
+    const question=f.importer.questions.get(changed.path);
+    assert(question,target);assert.equal(question.match.exact,false);
+    assert.equal(f.writes.length,1);assert.equal(f.bin.length,1);
+    assert.equal(f.files.get(changed.path),changed);
+    noCleanup(f);
+  }
+});
+
+test('a cached nonmatch becoming a match with the same mtime and size blocks cleanup or prompts on change',async()=>{
+  for(const cleanup of ['keep','delete','trash']){
+    const f=attachmentFixture();
+    await f.start(true,'keep');
+    const note=f.files.get(f.writes[0].path), before={...note.stat};
+    f.setBytes(note,bytesOf(f.writes[0].text.replace('Body','EDIT')));
+    assert.deepEqual(note.stat,before);
+    if(cleanup==='keep')f.importer.changed(note);
+    const copy=f.addMail('Edited.eml',s=>s.replace('Body','EDIT'));
+    await f.start(true,cleanup);
+    assert(f.importer.questions.has(copy.path),cleanup);
+    assert.equal(f.writes.length,1);
+    noCleanup(f);
+  }
+});
+
+test('a shared attachment changed during the note write blocks permanent source cleanup',async()=>{
+  const f=attachmentFixture();
+  await f.start(true,'keep');
+  const copy=f.addMail('Another.eml',s=>s.replace('Body','A different body'));
+  const create=f.vault.create;
+  f.vault.create=async(path,text)=>{
+    const note=await create(path,text);
+    new Uint8Array(f.disk.get(f.bin[0]))[0]^=1;
+    return note;
+  };
+  await f.start(true,'delete');
+  assert.equal(f.writes.length,2);assert.equal(f.bin.length,1);
+  assert(f.writes[1].text.includes('[['+f.bin[0]+']]'));
+  assert(f.notices.some(s=>s.includes('Permanent deletion was not confirmed')));
+  assert.equal(f.files.get(copy.path),copy);
+  noCleanup(f);
+});
+
+test('approval is bound to the exact source even after a same-size, same-time edit or a setting change',async()=>{
+  for(const change of ['source','settings']){
+    const f=attachmentFixture();
+    new f.TFile(f.folder,'New.md');
+    await f.start(true,'delete');
+    const question=f.importer.questions.get(f.original.path);
+    assert(question);
+    if(change==='source'){
+      const input=textOf(f.disk.get(f.original.path));
+      f.setBytes(f.original,bytesOf(input.replace('Body','Edit')));
+    }else await f.off();
+    await f.importer.decide(question,true);await f.drain();
+    assert.equal(f.writes.length,0);assert.equal(f.bin.length,0);
+    noCleanup(f);
+  }
+});
+
+test('a change event checks a new source even if the previous size and timestamp were preserved',async()=>{
+  const f=attachmentFixture();
+  await f.start(true,'keep');
+  const input=textOf(f.disk.get(f.original.path));
+  f.setBytes(f.original,bytesOf(input.replace('Body','Edit')));
+  f.importer.changed(f.original);await f.drain();
+  assert(f.importer.questions.has(f.original.path));
+  assert.equal(f.writes.length,1);assert.equal(f.bin.length,1);
+  noCleanup(f);
+});
 
 async function renameFixture() {
   const f=setup(), vault=f.app.vault;
@@ -416,11 +631,11 @@ test('never overwrite an existing note, hidden path, uncached conflict or an ove
   const huge=new f.TFile(f.folder,'Huge.eml');huge.stat.size=26*1024*1024;
   f.app.vault.adapter.exists=async p=>p.endsWith('Uncached.md');
   await f.enable();await f.drain();
-  assert.equal(f.reads.length,0);assert.equal(f.writes.length,0);
+  assert.deepEqual(f.reads,['Inbox/Existing.eml','Inbox/Uncached.eml']);assert.equal(f.writes.length,0);
   for(const path of ['.obsidian','Yoofloe AI/Shared conversations','Yoofloe AI/Backups']){
     const folder=new f.TFolder(path);new f.TFile(folder,'Private.eml');f.importer.setFolder(folder);
   }
-  await f.drain();assert.equal(f.reads.length,0);
+  await f.drain();assert.deepEqual(f.reads,['Inbox/Existing.eml','Inbox/Uncached.eml']);
 });
 
 test('a paused multipart copy is refused until the closing delimiter arrives', async () => {

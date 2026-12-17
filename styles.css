@@ -83,6 +83,9 @@
 .y-ai-email-batch .y-ai-email-batch-row { display:grid; gap:3px; padding:0.65rem 0; border-top:1px solid var(--background-modifier-border); font-size:var(--font-ui-small); user-select:text; }
 .y-ai-email-batch .y-ai-email-batch-row > span { color:var(--text-muted); }
 .y-ai-email-batch .y-ai-email-batch-row > .y-ai-email-target { color:var(--text-accent); }
+.y-ai-email-batch .y-ai-email-choices { display:flex; flex-wrap:wrap; gap:6px; margin-top:5px; }
+.y-ai-email-batch .y-ai-email-batch-row > button { justify-content:flex-start; text-align:start; min-width:0; }
+.y-ai-email-batch .y-ai-email-batch-row { grid-template-columns:minmax(0,1fr); }
 .y-ai-email-batch details > summary { cursor:pointer; padding-block:0.5rem; }
 .y-ai-email-batch .modal-button-container { flex:none; margin-top:0; display:flex; flex-wrap:wrap; gap:6px; }
 .y-ai-email-batch button { white-space:normal; overflow-wrap:anywhere; height:auto; min-height:var(--input-height); max-width:100%; }

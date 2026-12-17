@@ -69,6 +69,7 @@ export default class YoofloeAiPlugin extends Plugin {
     this.addCommand({ id: "convert-email", name: "Convert email to Markdown", icon: "mail", callback: () => this.email?.pick() });
     this.addCommand({ id: "auto-email", name: "Automatic email notes", icon: "folder-input", callback: () => this.email?.configure() });
     this.addCommand({ id: "organize-email-folders", name: "Organize email folders", icon: "folders", callback: () => this.email?.organizer.open() });
+    this.addCommand({ id: "review-email-duplicates", name: "Review email duplicates", icon: "copy-check", callback: () => this.email?.reviewDuplicates() });
     this.addRibbonIcon("sparkles", "Yoofloe", () => this.openWorkspace());
     if (this.app.workspace) {
       const email = this.email = new EmailImporter(this.app);
@@ -101,8 +102,10 @@ export default class YoofloeAiPlugin extends Plugin {
           if (hasLegacyEmailFolder(this.app, file))
             menu.addItem(item => item.setTitle("Rename email attachment folder").setIcon("folder-pen").onClick(() => void email.renameFolder(file)));
         }
-        if (file instanceof TFolder)
+        if (file instanceof TFolder) {
           menu.addItem(item => item.setTitle("Automatic email notes").setIcon("folder-input").onClick(() => email.configure(file)));
+          menu.addItem(item => item.setTitle("Review email duplicates").setIcon("copy-check").onClick(() => email.reviewDuplicates(file)));
+        }
         if (file instanceof TFolder && file.name === "Email files")
           menu.addItem(item => item.setTitle("Organize email folders").setIcon("folders").onClick(() => email.organizer.open(file)));
         const view = leaf?.view; if (view instanceof MarkdownView && view.file === file) menu.addItem(item => item.setTitle("Yoofloe").setIcon("sparkles").onClick(() => this.openWorkspace(view)));
@@ -583,7 +586,7 @@ class YoofloeSettings extends PluginSettingTab {
   }
   private rows(): SettingsRow[] {
     const rows: SettingsRow[] = [
-      { name: "Automatic email notes", desc: "Convert .eml files locally. Manage attachments, inline images and optional cleanup.", aliases: ["email", "eml", "mail", "import", "attachments", "trash"],
+      { name: "Automatic email notes", desc: "Convert .eml files locally. Review duplicates and manage attachments or cleanup.", aliases: ["email", "eml", "mail", "import", "attachments", "trash", "duplicates"],
         render: setting => { setting.addButton(b => b.setButtonText("Manage").onClick(() => this.yoofloe.configureEmail())); } },
       { name: "Workspace", heading: true, desc: "Write, edit, organize and explore Markdown with your own OpenAI key. Works independently on desktop, mobile and tablets. Yoofloe Calendar is optional." },
       { name: "Yoofloe", desc: "Discover Yoofloe apps and support at www.yoofloe.com.", aliases: ["website", "homepage", "Yoofloe"], render: setting => { setting.descEl.appendText(" "); setting.descEl.createEl("a", { text: "www.yoofloe.com", href: "https://www.yoofloe.com", attr: { target: "_blank", rel: "noopener noreferrer" } }); } },

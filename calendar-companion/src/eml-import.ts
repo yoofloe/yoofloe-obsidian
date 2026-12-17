@@ -1,7 +1,11 @@
 import { FuzzySuggestModal, Modal, Notice, Setting, TFile, TFolder, type App, type TAbstractFile } from "obsidian";
 import { validTaskPath, type TaskPolicy } from "./agent-policy";
 import { VaultFolderPicker } from "./folder-picker";
-import { EmailFiles, type PartialMailFolder } from "./eml-files";
+import { EmailFiles, type AttachmentCache, type PartialMailFolder } from "./eml-files";
+import { binaryDigest } from "./generated-files";
+import { messageKey, stampMail } from "./eml-identity";
+import { EmailMatches, type MailMatch } from "./eml-matches";
+import { DuplicateReview } from "./eml-duplicates-view";
 import { planEmailRename } from "./eml-rename";
 import { EmailOrganizer } from "./eml-batch-view";
 import { planExistingExcel } from "./eml-existing-excel";
@@ -18,6 +22,8 @@ const MAX_BYTES = 25 * 1024 * 1024;
 const READY_MS = 3500;
 const isEmail = (file: TAbstractFile): file is TFile => file instanceof TFile && /\.eml$/i.test(file.name);
 const destination = (file: TFile) => file.path.slice(0, -4) + ".md";
+type Question = { file: TFile; path: string; mtime: number; size: number; sha: string; match: MailMatch;
+  files: boolean; excel: boolean; revision: number };
 const folderPath = (folder: TFolder) => folder.isRoot() ? "" : folder.path;
 const folderLabel = (folder: TFolder) => folderPath(folder) || "Vault root";
 
@@ -40,6 +46,13 @@ export class EmailImporter {
   private folder: TFolder | null = null;
   private folderCreated: number | null = null;
   private readonly pending = new Map<string, PartialMailFolder>();
+  private readonly questions = new Map<string, Question>();
+  private readonly matches: EmailMatches;
+  private readonly assetCache: AttachmentCache = new WeakMap();
+  private duplicates = 0;
+  private reused = 0;
+  private questionNotice?: Notice;
+  private notifyReview = false;
   private options = textOnly();
   private revision = 0;
   private queued = new Map<TFile, number>();
@@ -57,6 +70,7 @@ export class EmailImporter {
     this.vault = app.vault;
     this.organizer = new EmailOrganizer(app, () => this.live);
     this.policy = { configDir: this.vault.configDir, sourcePath: null, folder: "", readScope: "current", writeScope: "current", mode: "ask", excluded: [] };
+    this.matches = new EmailMatches(this.app, this.policy);
   }
   private get live() { return !this.closed && this.app.vault === this.vault; }
   private valid(file: TFile): boolean {
@@ -135,16 +149,25 @@ export class EmailImporter {
     window.clearTimeout(this.timer);
     this.timer = undefined;
     this.queued.clear();
+    this.questions.clear();
+    this.notifyReview = false;
+    this.questionNotice?.hide();
+    this.questionNotice = undefined;
+    this.duplicates = this.reused = 0;
     this.created = this.failed = this.trashed = this.deleted = this.retained = 0;
-    if (folder) for (const file of folder.children) this.changed(file);
+    if (folder) for (const file of folder.children) {
+      if (isEmail(file) && !this.matches.alreadyHandled(file)) this.changed(file);
+    }
   }
   changed(file: TAbstractFile): void {
+    if (file instanceof TFile && /\.md$/i.test(file.name)) { this.matches.invalidate(file); return; }
     if (!this.folder || !this.live) return;
     if (file === this.folder || file instanceof TFolder && this.folder.path.startsWith(file.path + "/")) {
       void this.setFolder(null);
       return;
     }
-    if (file.parent !== this.folder || !isEmail(file) || !this.valid(file) || this.vault.getAbstractFileByPath(destination(file))) return;
+    if (file.parent !== this.folder || !isEmail(file) || !this.valid(file)) return;
+    this.questions.delete(file.path);
     // Keep insertion order aligned with the most recent write, including a slow copy.
     this.queued.delete(file);
     this.queued.set(file, Date.now() + READY_MS);
@@ -154,17 +177,21 @@ export class EmailImporter {
     if (!this.live || this.timer !== undefined || this.processing) return;
     const next = this.queued.entries().next().value;
     if (!next) {
-      if (this.created || this.failed) new Notice(`Email notes created · ${this.created}` +
+      if (this.created || this.failed || this.duplicates) new Notice(`Email notes created · ${this.created}` +
+        (this.duplicates ? ` · Exact duplicates skipped · ${this.duplicates}` : "") +
+        (this.reused ? ` · Attachments reused · ${this.reused}` : "") +
         (this.trashed ? ` · Originals in vault trash · ${this.trashed}` : "") +
         (this.deleted ? ` · Originals permanently deleted · ${this.deleted}` : "") +
         (this.retained ? ` · Check ${this.retained} original(s) for skipped files or incomplete verification.` : "") +
         (this.failed ? `. Could not import ${this.failed}. Choose Convert email to Markdown to retry individually.` : ""));
-      this.created = this.failed = this.trashed = this.deleted = this.retained = 0;
+      this.duplicates = this.reused = this.created = this.failed = this.trashed = this.deleted = this.retained = 0;
+      if (this.questions.size && this.notifyReview) this.offerReview();
       return;
     }
     const [file, due] = next;
     this.timer = window.setTimeout(() => {
       this.timer = undefined;
+      if (this.processing) return;
       if (this.queued.get(file) !== due) { this.schedule(); return; }
       this.queued.delete(file);
       if (!this.folder || file.parent !== this.folder || !this.valid(file)) { this.schedule(); return; }
@@ -178,11 +205,13 @@ export class EmailImporter {
     }, Math.max(10, due - Date.now()));
   }
 
-  private async convert(file: TFile, manual: boolean, to = destination(file), files = this.options.files, excel = this.options.excel): Promise<"failed" | "skipped" | "created"> {
+  private async convert(file: TFile, manual: boolean, to = destination(file), files = this.options.files, excel = this.options.excel,
+    approved?: Question): Promise<"failed" | "skipped" | "created"> {
     const path = file.path, revision = this.revision;
     const cleanup = !manual && files ? this.options.cleanup : "keep";
     const { mtime, size } = file.stat;
     const current = () => this.valid(file) && file.path === path && file.stat.mtime === mtime && file.stat.size === size &&
+      (!approved || approved.revision === this.revision && this.questions.get(path) === approved) &&
       (manual || revision === this.revision && !!this.folder && this.validFolder(this.folder) &&
         file.parent === this.folder && !this.queued.has(file));
     const problem = (message: string) => {
@@ -197,37 +226,66 @@ export class EmailImporter {
     if (!current() || !validTaskPath(this.policy, to)) return problem("The email changed. Choose it again.");
     if (!size || size > MAX_BYTES) return problem("Choose a nonempty email up to 25 MiB.");
     try {
-      if (await exists()) return conflict();
+      const occupied = await exists();
+      if (occupied && manual) return conflict();
       const before = await this.vault.adapter.stat(path);
       if (!before || before.type !== "file" || before.size !== size) return problem("The file is still changing. Wait for the copy to finish.");
-      if (!manual) {
+      if (!manual && !occupied) {
         await new Promise<void>(resolve => window.setTimeout(resolve, 1500));
         if (!current()) return "skipped";
         const stable = await this.vault.adapter.stat(path);
         if (!stable || stable.type !== "file" || stable.mtime !== before.mtime || stable.size !== size) return "skipped";
       }
-      const { emailMarkdown, emailPackage } = await import("./eml");
+      const { emailPackage } = await import("./eml");
       if (!current()) return problem("The email changed. Choose it again.");
       const bytes = await this.vault.readBinary(file);
       if (!current() || bytes.byteLength !== size) return problem("Wait for the email to finish copying and try again.");
+      const source = await binaryDigest(bytes);
+      if (approved && source !== approved.sha) return problem("The email changed. Review it again.");
       const output = new EmailFiles(this.vault, current, this.pending);
-      const result = files || excel ? await emailPackage(bytes,
-        files ? subject => output.directory(path, subject, bytes) : undefined, cleanup !== "keep", excel, current) : null;
-      const markdown = result?.markdown ?? await emailMarkdown(bytes);
+      const result = await emailPackage(bytes,
+        files ? subject => output.directory(path, subject, source) : undefined, cleanup !== "keep", excel, current);
+      const stamp = { source, id: await messageKey(result.messageId) };
+      const reused = await output.reuse(result, this.assetCache);
+      const markdown = stampMail(result.markdown, stamp);
+      if (new TextEncoder().encode(markdown).byteLength > 2 * 1024 * 1024) return problem("The converted note is too large.");
+      if (!approved && to === destination(file)) {
+        const match = await this.matches.find(file, stamp, markdown, to,
+          !result.skipped && !result.previewPartial && output.allPresent(result.assets), current, result.canTrash && !occupied);
+        if (!current()) return "skipped";
+        if (match?.exact && output.allPresent(result.assets)) {
+          const saved = this.vault.getFileByPath(match.path);
+          if (!saved) return problem("The saved note changed. Check the original email.");
+          this.matches.remember(file, saved);
+          this.questions.delete(path);
+          if (manual) new Notice(`Already imported · ${match.path}. The original email is kept.`);
+          else this.duplicates++;
+          return "skipped";
+        }
+        if (match) {
+          this.questions.set(path, { file, path, mtime, size, sha: source, match, files, excel, revision });
+          this.notifyReview = true;
+          return "skipped";
+        }
+      }
       if (!current()) return problem("The email changed. Choose it again.");
       const after = await this.vault.adapter.stat(path);
       if (!after || after.type !== "file" || after.size !== size || after.mtime !== before.mtime)
         return problem("The file is still changing. Wait for the copy to finish.");
       if (await exists()) return conflict();
       if (!current()) return problem("The email changed. Choose it again.");
-      if (result?.assets.length) {
+      if (result.assets.length) {
         await output.save(result.directory, result.assets);
         if (await exists()) return conflict();
         output.assertReady();
       }
       const note = await this.vault.create(to, markdown);
       output.committed();
-      if (result && cleanup !== "keep" && result.canTrash && !result.skipped && current()) {
+      await this.matches.created(note, markdown, stamp);
+      if (current() && note.stat) this.matches.remember(file, note);
+      if (current()) this.questions.delete(path);
+      if (!manual) this.reused += reused;
+      if (cleanup !== "keep" && result.canTrash && !result.skipped && current()) {
         try {
           await output.cleanupAfterVerification(file, bytes, note, to, markdown, result.assets, cleanup,
             () => this.cleanupAllowed(cleanup));
@@ -240,7 +298,7 @@ export class EmailImporter {
             ? "Note saved. Permanent deletion was not confirmed. Check the original email. No retry was made."
             : "Note saved. Could not confirm the original is in vault trash. Check the email and its files.");
         }
-      } else if (result && (result.skipped || result.previewPartial || cleanup !== "keep" && !result.canTrash)) {
+      } else if (result.skipped || result.previewPartial || cleanup !== "keep" && !result.canTrash) {
         if (manual) new Notice(result.previewPartial ? "Excel preview limited. Check the original workbook for all values." : "Some content could not be extracted. Check the original email.");
         else if (revision === this.revision) this.retained++;
       }
@@ -254,11 +312,68 @@ export class EmailImporter {
     }
   }
 
+  private offerReview(): void {
+    this.notifyReview = false;
+    const doc = this.app.workspace?.containerEl?.ownerDocument;
+    const text = this.questions.size + (this.questions.size === 1 ? " possible email duplicate. Original kept. " : " possible email duplicates. Originals kept. ");
+    if (!doc) { new Notice(text + "Choose Review email duplicates."); return; }
+    this.questionNotice?.hide();
+    const message = doc.createDocumentFragment();
+    message.createSpan({ text });
+    message.createEl("button", { text: "Review", attr: { type: "button" } }).addEventListener("click", () => this.reviewDuplicates());
+    this.questionNotice = new Notice(message, 15000);
+  }
+  private lock(): boolean {
+    if (!this.live) return false;
+    if (this.processing) { new Notice("Wait for the current email operation to finish."); return false; }
+    this.processing = true;
+    return true;
+  }
+  private release(): void { this.processing = false; this.schedule(); }
+  private async decide(question: Question, separate: boolean): Promise<void> {
+    const { file, path, size, mtime, revision, files, excel } = question;
+    if (!this.lock()) return;
+    try {
+      if (this.questions.get(path) !== question || !this.valid(file) || file.path !== path ||
+          file.stat.size !== size || file.stat.mtime !== mtime || revision !== this.revision) {
+        new Notice("The email changed. Check the original and choose it again.");
+        return;
+      }
+      if (!separate) { this.questions.delete(path); return; }
+      const base = path.slice(0, -4);
+      for (let n = 1; n <= 1000 && this.live && this.questions.get(path) === question; n++) {
+        const to = base + (n === 1 ? "" : " (" + n + ")") + ".md";
+        if (this.vault.getAbstractFileByPath(to) || await this.vault.adapter.exists(to, false)) continue;
+        await this.convert(file, true, to, files, excel, question);
+        return;
+      }
+      if (this.live) new Notice("Check the email name and select it again.");
+    } finally { this.release(); }
+  }
+  reviewDuplicates(folder?: TFolder): void {
+    if (!this.live) return;
+    if (folder && !this.validFolder(folder)) { new Notice("Choose a regular vault folder."); return; }
+    this.modal?.close();
+    this.questionNotice?.hide();
+    this.questionNotice = undefined;
+    const choose = () => {
+      this.modal = new VaultFolderPicker(this.app, () => this.live, () => [], path => {
+        const picked = path ? this.vault.getFolderByPath(path) : this.vault.getRoot();
+        if (picked) this.reviewDuplicates(picked);
+      }, this.folder ? folderPath(this.folder) : "");
+      this.modal.open();
+    };
+    const pending = () => Array.from(this.questions.values()).filter(q => this.valid(q.file) && q.file.path === q.path)
+      .map(q => ({ source: q.path, note: q.match.path, reason: q.match.reason, decide: (separate: boolean) => this.decide(q, separate) }));
+    this.modal = new DuplicateReview(this.app, () => this.live, pending, choose, () => this.lock(), () => this.release(), folder);
+    this.modal.open();
+  }
+
   private dialog(title: string, lines: string[], choices: [string, () => void][], controls?: (body: HTMLElement) => void, destructive = false): void {
     if (!this.live) return;
     this.modal?.close();
     const modal = this.modal = new Modal(this.app);
-    if (controls) modal.modalEl.addClass("y-ai-email-import");
+    if (controls || choices.length > 2) modal.modalEl.addClass("y-ai-email-import");
     modal.setTitle(title);
     for (const text of lines) modal.contentEl.createEl("p", { cls: "y-ai-note-path", text });
     controls?.(modal.contentEl);
@@ -377,7 +492,7 @@ export class EmailImporter {
         void this.setFolder(folder, options);
       };
       this.dialog(editing ? "Email import options" : "Enable automatic email notes?", [folderLabel(folder),
-        "Convert existing and new .eml files here without AI. Keep existing notes.",
+        "Convert .eml files locally. Matching files can share attachments. Review uncertain matches before importing.",
         ...(editing ? [] : ["This replaces the previous folder on this device."])],
       [[editing ? "Save changes" : "Enable on this device", () => {
         if (options.cleanup === "keep" || editing && this.options.cleanup === options.cleanup) { apply(); return; }
@@ -403,6 +518,7 @@ export class EmailImporter {
       this.modal.open();
     }]];
     choices.push(["Organize email folders", () => this.organizer.open()]);
+    choices.push(["Review email duplicates" + (this.questions.size ? " (" + this.questions.size + ")" : ""), () => this.reviewDuplicates()]);
     if (this.folder) {
       const selected = this.folder;
       choices.unshift(["Import options", () => this.configure(selected)]);
