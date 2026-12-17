@@ -43,7 +43,7 @@ export class EmailMatches {
   }
 
   async find(source: TFile, stamp: MailStamp, proposed: string, destination: string,
-    allowExact: boolean, current: () => boolean, refresh: boolean): Promise<MailMatch | null> {
+    allowExact: boolean, current: () => boolean, refresh: boolean, classic?: () => Promise<string | null>): Promise<MailMatch | null> {
     const vault = this.app.vault, parent = source.parent;
     if (!parent || !current()) throw Error("The folder changed.");
     const collision = vault.getAbstractFileByPath(destination) || await vault.adapter.exists(destination);
@@ -72,7 +72,9 @@ export class EmailMatches {
       const path = note.path;
       const existing = await vault.read(note);
       if (!current() || note.path !== path || vault.getFileByPath(path) !== note) throw Error("The saved note changed.");
-      if (allowExact && sameSource && existing === proposed) {
+      if (allowExact && sameSource && (existing === proposed ||
+          classic && !existing.includes("<!-- yoofloe-layout:v1 -->") && existing === await classic() &&
+          current() && vault.getFileByPath(path) === note && existing === await vault.read(note))) {
         return { path, exact: true, reason: "Same email and verified export already saved." };
       }
       match = { path, exact: false, reason: sameSource ? "The original matches but the saved note, files or import options differ." :

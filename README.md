@@ -32,6 +32,28 @@ and readable body. Wide tables are split into numbered sections. HTML formatting
 and interactive links may differ. Import never overwrites a note. Use a distinct filename for each message.
 The limits are 25 MiB per email and 2 MiB per generated note. Encrypted messages require a readable export.
 
+### Readable email notes
+
+New imports start with **Improve readability** enabled. Under **Automatic email notes → Import options**
+expand **Formatting options** to choose which signatures and earlier messages to collapse, and whether
+to format a line of repeated IDs and quantities as a list. The original sender and date are available
+under the compact header. The filename and original subject are preserved. Different messages with the
+same subject stay separate. Ambiguous matches wait for review.
+
+To improve an earlier note, right-click the note or its parent folder and choose **Improve email formatting**.
+You can also use the command palette. Review the before and after text and approve the selected notes.
+This works without the original email. It cannot reconstruct missing text or every lost line break.
+Changed or unrecognized notes can be skipped. Links, workbook tables and attachment files are preserved.
+
+Before writing, Yoofloe saves and verifies a plain text copy under your vault configuration folder in
+`plugins/yoofloe/email-format-backups/`. These backups can sync or be backed up with plugin files.
+Use **Restore email formatting** from the command palette on the same device, before editing or moving
+the formatted note. Removing the plugin folder or its backups can remove this recovery option.
+
+**Skip signature logos** is off by default. When saving attachments you can opt in to omit small
+inline graphics with strong evidence of signature branding. Ambiguous images and regular attachments
+stay. This only affects new imports. Excluding a graphic always keeps the original email.
+
 ### Review duplicates
 
 When importing into the same folder, Yoofloe can recognize an email saved under a different name.
@@ -59,6 +81,12 @@ redundant files to vault trash. It never uses permanent deletion. Only indexed l
 check. Changed files, shared copies and workbooks awaiting a table retry may be skipped.
 
 ### Excel tables at the end of the email
+
+Open an email note and run **Check email files** to see whether workbook links resolve on this device,
+whether the note contains tables and what might prevent cleanup. A synced table can exist without
+the original workbook. To sync the original via Obsidian Sync, check the **Email files** folder and
+**Sync all other types** on both devices. This setting can include unrelated files. Review your
+sharing preferences first. Yoofloe does not change sync settings or transfer workbooks itself.
 
 On the device that receives the original message, choose **Yoofloe: Automatic email notes → Import options**.
 Turn on **Excel tables in note** and save. This is a separate choice from saving attachments. Existing folders

@@ -16,6 +16,18 @@ images and documents are also saved in an **Email files** subfolder. New folder 
 email subject to anyone with access to filenames or sync metadata. Review these settings before enabling
 conversion in a shared vault. The note and files follow your vault's sync, sharing, backup, search and subsequent AI access settings.
 
+From 0.9.45, formatting preferences are local to the importing device. Formatting uses local rules.
+Collapsed sections remain part of the Markdown and can be searched and shared. The optional logo filter
+can omit signature images on new imports and retains the original email when it does.
+**Check email files** checks generated links against local file metadata on demand. It cannot verify
+the contents of a remote vault or the settings of another device.
+
+Improving an existing note requires approval. Before changing it, the plugin stores the previous note
+text in a plain text `.bak` file in `plugins/yoofloe/email-format-backups/` under your vault configuration
+folder. The backup includes the entire note, including any private content. Names use hashes of the path
+and output digest. Backups persist after restoration, can follow settings sync, and remain until removed.
+Deleting these files or uninstalling the plugin can prevent restoration.
+
 From 0.9.44, duplicate checks compare nearby email notes and exported attachments locally.
 New email notes include a Markdown comment with SHA-256 digests of the original file and, if present,
 its Message-ID. These identifiers sync with the note and can reveal that two exports match.

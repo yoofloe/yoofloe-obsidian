@@ -70,6 +70,9 @@ export default class YoofloeAiPlugin extends Plugin {
     this.addCommand({ id: "auto-email", name: "Automatic email notes", icon: "folder-input", callback: () => this.email?.configure() });
     this.addCommand({ id: "organize-email-folders", name: "Organize email folders", icon: "folders", callback: () => this.email?.organizer.open() });
     this.addCommand({ id: "review-email-duplicates", name: "Review email duplicates", icon: "copy-check", callback: () => this.email?.reviewDuplicates() });
+    this.addCommand({ id: "format-email", name: "Improve email formatting", icon: "text", callback: () => this.email?.formatMenu() });
+    this.addCommand({ id: "restore-email", name: "Restore email formatting", icon: "history", callback: () => this.email?.formatMenu(true) });
+    this.addCommand({ id: "check-email-files", name: "Check email files", icon: "file-check", callback: () => void this.email?.checkFiles() });
     this.addRibbonIcon("sparkles", "Yoofloe", () => this.openWorkspace());
     if (this.app.workspace) {
       const email = this.email = new EmailImporter(this.app);
@@ -97,6 +100,10 @@ export default class YoofloeAiPlugin extends Plugin {
         if (file instanceof TFile && file.extension.toLowerCase() === "eml")
           menu.addItem(item => item.setTitle("Convert email to Markdown").setIcon("mail").onClick(() => email.confirmFile(file)));
         if (file instanceof TFile && file.extension.toLowerCase() === "md") {
+          if (this.app.metadataCache.getFileCache(file)?.headings?.some(h => h.level === 2 && h.heading === "Message")) {
+            menu.addItem(item => item.setTitle("Improve email formatting").setIcon("text").onClick(() => email.formatNotes(file)));
+            menu.addItem(item => item.setTitle("Check email files").setIcon("file-check").onClick(() => void email.checkFiles(file)));
+          }
           if (hasExcelLinks(this.app, file))
             menu.addItem(item => item.setTitle("Add Excel tables").setIcon("table").onClick(() => void email.addExcel(file)));
           if (hasLegacyEmailFolder(this.app, file))
@@ -105,6 +112,7 @@ export default class YoofloeAiPlugin extends Plugin {
         if (file instanceof TFolder) {
           menu.addItem(item => item.setTitle("Automatic email notes").setIcon("folder-input").onClick(() => email.configure(file)));
           menu.addItem(item => item.setTitle("Review email duplicates").setIcon("copy-check").onClick(() => email.reviewDuplicates(file)));
+          menu.addItem(item => item.setTitle("Improve email formatting").setIcon("text").onClick(() => email.formatNotes(file)));
         }
         if (file instanceof TFolder && file.name === "Email files")
           menu.addItem(item => item.setTitle("Organize email folders").setIcon("folders").onClick(() => email.organizer.open(file)));
@@ -586,7 +594,7 @@ class YoofloeSettings extends PluginSettingTab {
   }
   private rows(): SettingsRow[] {
     const rows: SettingsRow[] = [
-      { name: "Automatic email notes", desc: "Convert .eml files locally. Review duplicates and manage attachments or cleanup.", aliases: ["email", "eml", "mail", "import", "attachments", "trash", "duplicates"],
+      { name: "Automatic email notes", desc: "Convert .eml files locally. Manage formatting, duplicates, attachments and cleanup.", aliases: ["email", "eml", "mail", "import", "attachments", "trash", "duplicates", "formatting", "excel", "logos"],
         render: setting => { setting.addButton(b => b.setButtonText("Manage").onClick(() => this.yoofloe.configureEmail())); } },
       { name: "Workspace", heading: true, desc: "Write, edit, organize and explore Markdown with your own OpenAI key. Works independently on desktop, mobile and tablets. Yoofloe Calendar is optional." },
       { name: "Yoofloe", desc: "Discover Yoofloe apps and support at www.yoofloe.com.", aliases: ["website", "homepage", "Yoofloe"], render: setting => { setting.descEl.appendText(" "); setting.descEl.createEl("a", { text: "www.yoofloe.com", href: "https://www.yoofloe.com", attr: { target: "_blank", rel: "noopener noreferrer" } }); } },

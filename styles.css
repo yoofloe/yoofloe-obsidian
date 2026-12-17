@@ -90,6 +90,22 @@
 .y-ai-email-batch .modal-button-container { flex:none; margin-top:0; display:flex; flex-wrap:wrap; gap:6px; }
 .y-ai-email-batch button { white-space:normal; overflow-wrap:anywhere; height:auto; min-height:var(--input-height); max-width:100%; }
 .is-mobile .y-ai-email-batch button { min-height:44px; }
+.y-ai-email-batch .y-ai-email-preview { white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--font-ui-small); line-height:1.55; margin:0.3rem 0 0.8rem; padding:0.55rem 0.7rem; border-radius:var(--radius-s); background:var(--background-secondary); }
+.y-ai-email-batch .y-ai-email-preview > strong { display:block; font-size:1.06em; }
+.y-ai-email-batch .y-ai-email-preview details { margin:0; color:var(--text-muted); }
+.y-ai-email-batch .y-ai-email-preview details > summary { color:var(--text-accent); padding-block:0.15rem; }
+.y-ai-email-batch .y-ai-email-preview > br { display:block; content:""; margin-block:0.5rem; }
+.y-ai-email-batch .y-ai-email-batch-row label { display:flex; gap:0.4rem; align-items:flex-start; cursor:pointer; padding-block:6px; }
+.y-ai-email-batch .y-ai-email-batch-row label input { flex:none; }
+.y-ai-email-import .y-ai-email-detail { font-size:var(--font-ui-small); margin:0 0 8px; overflow-wrap:anywhere; }
+.y-ai-email-import .y-ai-email-detail summary { color:var(--text-accent); padding-block:6px; cursor:pointer; }
+.y-ai-email-import .y-ai-email-detail .setting-item { margin-inline-start:1rem; padding-block:6px; }
+.y-ai-email-import .setting-item[hidden], .y-ai-email-import .y-ai-email-detail[hidden] { display:none; }
+.y-ai-email-import .y-ai-email-detail p { margin:0.4rem 0; color:var(--text-muted); }
+.y-ai-email-import .y-ai-email-hub .modal-button-container { position:static; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr)); gap:8px; }
+.y-ai-email-import .y-ai-email-hub .modal-button-container button { margin:0; text-align:center; padding:8px; }
+.y-ai-email-import .y-ai-email-status p { overflow-wrap:anywhere; user-select:text; }
+.y-ai-email-import .y-ai-email-status p:nth-child(2), .y-ai-email-import .y-ai-email-status p:nth-child(3) { font-weight:var(--font-semibold); }
 @container y-email (max-width: 430px) {
   .y-ai-email-options .y-ai-email-cleanup { flex-direction:column; align-items:stretch; gap:8px; }
   .y-ai-email-cleanup .setting-item-info { margin:0; }

@@ -58,6 +58,11 @@ function identical(a: ArrayBuffer, b: ArrayBuffer): boolean {
 
 /** All writes are create-only. A partially completed import may reuse only byte-identical assets. */
 export class EmailFiles {
+  private readonly aliases = new Map<string, string>();
+  linkedMarkdown(markdown: string): string {
+    return this.aliases.size ? markdown.replace(/\[\[([^\]\r\n]+)\]\]/g, (original, path: string) =>
+      this.aliases.has(path) ? "[[" + this.aliases.get(path) + "]]" : original) : markdown;
+  }
   private verified: Verified[] = [];
   private pendingKey = "";
   private retry?: TFolder;
@@ -115,7 +120,7 @@ export class EmailFiles {
     }
     const pendingExcel = result.markdown.includes("### Pending Excel table");
     const first = new Map<string, EmailAsset>(), keep: EmailAsset[] = [];
-    const aliases = new Map<string, string>();
+    const aliases = this.aliases;
     let remaining = 96 * 1024 * 1024;
     for (const asset of assets) {
       this.check();
@@ -158,8 +163,7 @@ export class EmailFiles {
       keep.push(entry);
     }
     if (aliases.size) {
-      result.markdown = result.markdown.replace(/\[\[([^\]\r\n]+)\]\]/g, (original, path: string) =>
-        aliases.has(path) ? "[[" + aliases.get(path) + "]]" : original);
+      result.markdown = this.linkedMarkdown(result.markdown);
       result.assets = keep;
     }
     this.assertReady();

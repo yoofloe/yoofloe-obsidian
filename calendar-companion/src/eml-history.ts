@@ -102,7 +102,8 @@ export async function scanMailHistory(app: App, folder: TFolder, live: () => boo
         if (text.length > MAX_NOTE || !stable(item)) { report.skipped++; continue; }
         if (!/^# [^\r\n]+/.test(text) || !/^## Message\r?$/m.test(text)) continue;
         const stamp = mailStamp(text);
-        if (!stamp && !/^# [^\r\n]+(?:\r?\n){3}## Message\r?$/m.test(text) && !/^\*\*(?:From|Date|To|Cc)\*\* · /m.test(text) &&
+        if (!stamp && !/^# [^\r\n]+\r?\n<!-- yoofloe-layout:v1 -->\r?\n/.test(text) &&
+            !/^# [^\r\n]+(?:\r?\n){3}## Message\r?$/m.test(text) && !/^\*\*(?:From|Date|To|Cc)\*\* · /m.test(text) &&
             !/^> \[!info\]- In the original email |^## Attachments\r?$/m.test(text)) continue;
         if (stamp) Object.assign(item, stamp);
         item.text = await mailTextKey(text);

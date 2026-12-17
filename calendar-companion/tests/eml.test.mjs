@@ -334,6 +334,63 @@ test('approval is bound to the exact source even after a same-size, same-time ed
   }
 });
 
+test('upgrading a watched folder defaults to readable notes, retains user preferences and accepts an exact classic export',async()=>{
+  const f=attachmentFixture();
+  await f.importer.setFolder(f.folder,{files:true,excel:false,cleanup:'keep',format:{readable:false}});
+  await f.drain();
+  assert.doesNotMatch(f.writes[0].text,/yoofloe-layout/);
+  const copy=f.addMail('Exact.eml');
+  f.app.saveLocalStorage('',{path:'Inbox',created:1,files:true,cleanup:'verified-permanent-delete-v1'});
+  await f.importer.restore();await f.drain();
+  assert.equal(f.importer.questions.size,0);
+  assert.equal(f.importer.options.format.readable,true);
+  assert.equal(f.importer.options.format.hideLogos,false);
+  assert.equal(f.writes.length,1);assert.equal(f.bin.length,1);
+  assert(f.files.has(copy.path));noCleanup(f);
+  const other=f.addMail('Followup.eml',s=>s.replace('Body','A new request'));
+  await f.importer.setFolder(f.folder,{files:true,excel:true,cleanup:'keep',format:{signatures:false,hideLogos:true}});
+  await f.drain();await f.importer.restore();await f.drain();
+  assert.equal(f.writes.length,2);
+  assert(f.writes[1].path.endsWith('Followup.md'));assert(f.files.has(other.path));
+  assert.match(f.writes[1].text,/^# .+\n<!-- yoofloe-email:v1 .+ -->\n<!-- yoofloe-layout:v1 -->/);
+  assert.equal(f.importer.options.format.signatures,false);
+  assert.equal(f.importer.options.format.hideLogos,true);
+  assert.equal(f.importer.options.format.replies,true);
+  noCleanup(f);
+});
+
+test('email diagnostics distinguish missing workbooks, partial previews, ordinary attachments and unindexed files',async()=>{
+  const f=attachmentFixture();
+  const note=new f.TFile(f.folder,'New.md');note.extension='md';
+  const book='Inbox/Email files/Order/001-data.xlsx';
+  const image='Inbox/Email files/Order/002-stamp.png';
+  let state='missing',shown=null;
+  f.importer.dialog=(_title,lines,choices)=>{shown={text:lines.join('\n'),choices:choices.map(([name])=>name)}};
+  f.setBytes(note,bytesOf('# Title\n\n## Message\n\nOrder\n\n## Attachments\n[['+book+']]\n![['+image+']]\n[[Inbox/Email files/../001-hidden.xlsx]]\n[[Another/Email files/A/002-secret.xlsx]]\n## Kept in the original email\n- skipped.png\n## Excel tables\n\n_Partial preview. See the original workbook for omitted data._\n'));
+  const checked=[];
+  f.vault.adapter.stat=async path=>{
+    checked.push(path);
+    if(path===book && state==='missing')return null;
+    return {type:'file',size:1200};
+  };
+  await f.importer.checkFiles(note);
+  assert.deepEqual(checked,[book,image]);
+  assert.match(shown.text,/Missing or unreadable here/);
+  assert.match(shown.text,/Tables in note · Partial/);
+  assert.match(shown.text,/Some attachments were kept/);
+  assert.match(shown.text,/Sync all other types/);
+  assert(!shown.choices.includes('Add Excel tables'));
+  state='present';
+  f.setBytes(note,bytesOf('# Title\n\n## Message\n\nOrder\n\n## Attachments\n[['+book+']]\n'));
+  await f.importer.checkFiles(note);
+  assert.match(shown.text,/On disk, not indexed/);
+  const folder=new f.TFolder('Inbox/Email files/Order');
+  new f.TFile(folder,'001-data.xlsx');
+  await f.importer.checkFiles(note);
+  assert.match(shown.text,/On this device/);assert(shown.choices.includes('Add Excel tables'));
+  assert.equal(f.writes.length,0);noCleanup(f);
+});
+
 test('a change event checks a new source even if the previous size and timestamp were preserved',async()=>{
   const f=attachmentFixture();
   await f.start(true,'keep');

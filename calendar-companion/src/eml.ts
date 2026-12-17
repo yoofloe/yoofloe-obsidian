@@ -2,6 +2,7 @@ import { clean, literal } from "./eml-text";
 import PostalMime, { type Address } from "postal-mime";
 import { Parser } from "htmlparser2";
 import { EmailMedia, intactTransfer, isExcelPart, type EmailAsset } from "./eml-media";
+import { formatExisting, type MailFormat } from "./eml-format";
 
 const MAX_BODY = 4 * 1024 * 1024;
 const MAX_NOTE = 2 * 1024 * 1024;
@@ -41,12 +42,19 @@ function completeMultipart(bytes: ArrayBuffer, contentType: string): boolean {
 }
 
 /** Tokenize HTML without a DOM, fetching neither links nor tracking pixels. Flatten layout tables. */
-function htmlParts(html: string, media?: EmailMedia): Part[] {
+function htmlParts(html: string, media?: EmailMedia, readable = false): Part[] {
   const parts: Part[] = [];
   let hidden = 0, depth = 0, cellCount = 0, tableDepth = 0, line = "", cell = "", heading = false;
   let rows: Row[] = [], row: Row | null = null, inCell = false, pre = false;
+  const space = () => {
+    if (parts.length && parts.at(-1) !== "") parts.push("");
+  };
   const flush = () => {
-    if (inCell) { cell += " "; return; }
+    if (inCell) {
+      if (!readable) cell += " ";
+      else if (cell && !cell.endsWith("\n")) cell += "\n";
+      return;
+    }
     if (line.length > 128 * 1024) throw Error("Paragraph too long");
     if (pre) parts.push({ pre: line });
     else if (line.trim()) parts.push(clean(line));
@@ -60,11 +68,11 @@ function htmlParts(html: string, media?: EmailMedia): Part[] {
         hidden++; return;
       }
       if (media && name === "img") {
-        const token = media.imageToken((attrs.src ?? "").trim());
+        const token = media.imageToken((attrs.src ?? "").trim(), attrs.alt);
         if (inCell) cell += token;
         else line += token;
       } else if (name === "pre" && !inCell) { flush(); pre = true; }
-      else if (name === "tr" && tableDepth > 1 && inCell) cell += " / ";
+      else if (name === "tr" && tableDepth > 1 && inCell) cell += readable ? "\n" : " / ";
       else if (name === "table") {
         flush();
         if (++tableDepth === 1) rows = [];
@@ -74,12 +82,15 @@ function htmlParts(html: string, media?: EmailMedia): Part[] {
         if (++cellCount > 50000) throw Error("Too many cells");
         inCell = true; cell = ""; heading = name === "th";
       } else if (inCell && (name === "b" || name === "strong")) heading = true;
-      else if (blocks.has(name) || name === "td" || name === "th") flush();
+      else if (blocks.has(name) || name === "td" || name === "th") {
+        if (readable && !inCell && !pre && name === "br" && !line.trim()) space();
+        flush();
+      }
     },
     ontext(text) {
       if (hidden) return;
       if (media) text = text.replace(/[\ue000\ue001]/g, "");
-      if (inCell) cell += text;
+      if (inCell) cell += readable ? text.replace(/[\r\n]/g, " ") : text;
       else line += text;
     },
     onclosetag(name) {
@@ -92,13 +103,16 @@ function htmlParts(html: string, media?: EmailMedia): Part[] {
           parts.push(rows); rows = []; row = null;
         }
       } else if (tableDepth === 1 && row && (name === "td" || name === "th")) {
-        row.cells.push(clean(cell));
+        row.cells.push(readable ? cell.split("\n").map(clean).filter(Boolean).join("\n") : clean(cell));
         if (heading) row.headings++;
         inCell = false;
       } else if (tableDepth === 1 && name === "tr" && row) {
         if (row.cells.length) rows.push(row);
         row = null;
-      } else if (blocks.has(name) || name === "td" || name === "th") flush();
+      } else if (blocks.has(name) || name === "td" || name === "th") {
+        flush();
+        if (readable && !inCell && !pre && (name === "p" || name === "hr" || name === "blockquote")) space();
+      }
     }
   });
   parser.end(html);
@@ -136,7 +150,9 @@ function render(parts: Part[]): string {
     const cols = part.reduce((width, r) => Math.max(width, r.cells.length), 0);
     // Layout tables with prose or unequal rows must not be padded into a huge sparse grid.
     if (cols === 1 || cols > 100 || part.some(r => r.cells.length !== cols || r.cells.some(v => v.length > 400))) {
-      for (const r of part) for (const value of r.cells) if (value) put(literal(value) + "  ");
+      for (const r of part) for (const value of r.cells) {
+        if (value) for (const line of value.split("\n")) put(literal(line) + "  ");
+      }
       continue;
     }
     const header = part.length > 1 && part[0].headings === cols;
@@ -146,11 +162,12 @@ function render(parts: Part[]): string {
       const end = Math.min(start + width, cols);
       const wide = cols > width;
       if (wide) put("**Columns " + (start + 1) + "–" + end + " of " + cols + "**\n");
-      const labels = part[0].cells.slice(start, end).map((v, n) => header && v ? literal(v) : "Col " + (start + n + 1));
+      const cellText = (value: string) => value.split("\n").map(literal).join("<br>");
+      const labels = part[0].cells.slice(start, end).map((v, n) => header && v ? cellText(v) : "Col " + (start + n + 1));
       put("| " + (wide ? "Row | " : "") + labels.join(" | ") + " |");
       put("|" + " --- |".repeat(labels.length + Number(wide)));
       for (let j = Number(header); j < part.length; j++) {
-        const cells = part[j].cells.slice(start, end).map(literal);
+        const cells = part[j].cells.slice(start, end).map(cellText);
         put("| " + (wide ? (j + 1 - Number(header)) + " | " : "") + cells.join(" | ") + " |");
       }
       put("");
@@ -172,6 +189,7 @@ interface EmailPackage {
   assets: EmailAsset[];
   skipped: number;
   canTrash: boolean;
+  omittedLogos: number;
 }
 
 export async function emailMarkdown(bytes: ArrayBuffer): Promise<string> {
@@ -180,12 +198,12 @@ export async function emailMarkdown(bytes: ArrayBuffer): Promise<string> {
 
 type AssetDirectory = string | ((subject: string) => Promise<string>);
 export function emailPackage(bytes: ArrayBuffer, assetDir: AssetDirectory | undefined, assessCleanup = true,
-  excel = false, current: () => boolean = () => true): Promise<EmailPackage> {
-  return convert(bytes, assetDir, assessCleanup, excel, current);
+  excel = false, current: () => boolean = () => true, format?: MailFormat): Promise<EmailPackage> {
+  return convert(bytes, assetDir, assessCleanup, excel, current, format);
 }
 
 async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessCleanup = false,
-  excel = false, current: () => boolean = () => true): Promise<EmailPackage> {
+  excel = false, current: () => boolean = () => true, format?: MailFormat): Promise<EmailPackage> {
   if (bytes.byteLength > 25 * 1024 * 1024) throw Error("Message too large");
   const mail = await PostalMime.parse(bytes, { forceRfc822Attachments: true, maxPartCount: 512, maxNestingDepth: 32, maxHeadersSize: 512 * 1024 });
   if (!completeMultipart(bytes, mail.headers.find(h => h.key === "content-type")?.value ?? "")) throw Error("Incomplete multipart message");
@@ -209,7 +227,7 @@ async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessClea
   let body = "", textPresent = false;
   if (mail.html && mail.html.length <= MAX_BODY) {
     try {
-      body = render(htmlParts(mail.html, media));
+      body = render(htmlParts(mail.html, media, format?.readable));
       textPresent = !!body.replace(/\ue000\d+\ue001/g, "").trim();
       if (media) body = media.embed(body);
     } catch { body = ""; }
@@ -222,9 +240,13 @@ async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessClea
     textPresent = !!mail.text.trim();
   }
   if (!body && (mail.html?.trim() || mail.text?.trim())) throw Error("No readable body");
+  if (media && format?.hideLogos) body = media.applyLogoFilter(body);
   lines.push("", "## Message", "", body || "_No text body. See the original email._", "");
+  const omittedLogos = media?.omittedLogos ?? 0;
+  if (omittedLogos) lines.push("<!-- yoofloe-omitted-logos:" + omittedLogos + " -->", "");
   media?.append(lines, literal);
   let markdown = lines.join("\n");
+  if (format?.readable) markdown = formatExisting(markdown, format);
   const remaining = MAX_NOTE - new TextEncoder().encode(markdown).byteLength;
   if (remaining < 0) throw Error("Note too large");
   let previewPartial = false;
@@ -240,9 +262,9 @@ async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessClea
     } catch { previewPartial = true; }
   }
   // The extra transfer pass is only necessary for a requested move to trash.
-  const canTrash = assessCleanup && !previewPartial && !!media && !media.incomplete && !media.missing.length && textPresent &&
+  const canTrash = assessCleanup && !omittedLogos && !previewPartial && !!media && !media.incomplete && !media.missing.length && textPresent &&
     ![mail.text, mail.html, markdown].some(s => s && (s.length > MAX_BODY || s.includes("\ufffd") ||
       s.includes("\0") || s.includes("-----BEGIN PGP MESSAGE-----"))) && intactTransfer(bytes, media.saved.length);
   return { markdown, messageId: mail.messageId, directory, previewPartial, assets: media?.saved.map(({ path, data }) => ({ path, data })) ?? [],
-    skipped: media?.missing.length ?? 0, canTrash };
+    skipped: media?.missing.length ?? 0, canTrash, omittedLogos };
 }

@@ -11,13 +11,14 @@ const types = new Map([
   ["application/vnd.ms-excel.sheet.macroenabled.12", "xlsm"],
   ["application/vnd.ms-excel.sheet.binary.macroenabled.12", "xlsb"],
   ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx"],
-  ["application/msword", "doc"], ["application/vnd.ms-excel", "xls"], ["application/vnd.ms-powerpoint", "ppt"]
+  ["application/msword", "doc"], ["application/vnd.ms-excel", "xls"], ["application/vnd.ms-powerpoint", "ppt"],
+  ["application/msexcel", "xls"], ["application/x-excel", "xls"], ["application/x-msexcel", "xls"]
 ]);
 const extensions = new Set(types.values());
 const office = new Map([["xlsx", "xl/workbook.xml"], ["xlsm", "xl/workbook.xml"], ["xlsb", "xl/workbook.bin"], ["docx", "word/document.xml"], ["pptx", "ppt/presentation.xml"]]);
 
 export function isExcelPart(part: Attachment): boolean {
-  return /^xls[xbm]?$/.test(types.get(part.mimeType) ?? "") || /\.xls[xbm]?$/i.test(part.filename?.trim() ?? "");
+  return /^xls[xbm]?$/.test(types.get(part.mimeType.toLowerCase()) ?? "") || /\.xls[xbm]?$/i.test(part.filename?.trim() ?? "");
 }
 
 // Read ZIP directory names only. Do not inflate or execute any document or macro.
@@ -72,8 +73,12 @@ function validBytes(data: Uint8Array, ext: string): boolean {
 function extract(part: Attachment, dir: string, index: number): Media | null {
   const name = part.filename?.trim() ?? "";
   if (name.startsWith(".") || /[\\/:]|\p{Cc}|\p{Cf}|\ufffd/u.test(name) || name.length > 255) return null;
-  const declared = types.get(part.mimeType), suffix = name.split(".").at(-1)?.toLowerCase().replace(/^jpeg$/, "jpg");
-  const ext = declared ?? (part.mimeType === "application/octet-stream" ? suffix : undefined);
+  const mime = part.mimeType.toLowerCase(), declared = types.get(mime);
+  const suffix = name.split(".").at(-1)?.toLowerCase().replace(/^jpeg$/, "jpg");
+  // Some mail clients use the old generic Excel type for all workbooks. A modern
+  // suffix still has to pass its own ZIP directory check, including workbook type.
+  const genericExcel = declared === "xls" && name.includes(".") && suffix && /^xls[xbm]$/.test(suffix);
+  const ext = genericExcel || mime === "application/octet-stream" ? suffix : declared;
   if (!ext || !extensions.has(ext) || (name.includes(".") && suffix !== ext)) return null;
   if (typeof part.content === "string" || !part.content.byteLength || part.content.byteLength > 20 * 1024 * 1024) return null;
   const data = ArrayBuffer.isView(part.content) ? new Uint8Array(part.content).buffer : part.content;
@@ -153,10 +158,65 @@ export function intactTransfer(bytes: ArrayBuffer, extracted: number): boolean {
   return !readingHeaders && !boundaries.length && assets === extracted && finished();
 }
 
+// Read bounded header fields only. An unknown size is never a reason to drop an image.
+function imageSize(file: Media): [number, number] | null {
+  const view = new DataView(file.data), length = view.byteLength;
+  if (length > 96 * 1024) return null;
+  if (file.path.endsWith(".png") && length >= 33) return [view.getUint32(16), view.getUint32(20)];
+  if (file.path.endsWith(".gif") && length >= 14) return [view.getUint16(6, true), view.getUint16(8, true)];
+  if (file.path.endsWith(".jpg")) {
+    for (let i = 2; i + 9 < length && view.getUint8(i) === 255;) {
+      const marker = view.getUint8(i + 1), size = view.getUint16(i + 2);
+      if (size < 2 || i + 2 + size > length || marker === 218) return null;
+      if (marker === 192 || marker === 194) return size >= 8 ? [view.getUint16(i + 7), view.getUint16(i + 5)] : null;
+      i += 2 + size;
+    }
+  }
+  return null;
+}
+
+type InlineImage = { labelled: boolean; uses: number; inFooter: number };
+const branding = /(?:^|[\s._-])(?:logo|logotype|linkedin|facebook|instagram|youtube|twitter|로고)(?:[\s._-]|$)/i;
+const embedPattern = /!\[\[([^\]\r\n]+)\]\]/g;
+const web = /(?:\b(?:website|linkedin|facebook|instagram|youtube|newsletter|www)\b|홈페이지)/i;
+const phone = /(?:\b(?:tel(?:ephone)?|mobile|phone|fax|kom|telefon)\b|전화|휴대폰)\s*[.:\s]*\+?\d/i;
+const email = /[\w.-](?:&#64;|@)[\w.-]{1,253}\.[a-z]{2,}/i;
+
+/** Require a signature contact block and check every use of a CID, including quoted mail. */
+function footerReferences(lines: string[], inline: Map<string, InlineImage>): void {
+  const tail: string[] = [];
+  const flush = () => {
+    for (const [i, line] of tail.entries()) {
+      if (!line.includes("![[") || line.startsWith("|") || line.length > 2048) continue;
+      const rest = line.replace(embedPattern, "").trim();
+      if (rest && !web.test(rest)) continue;
+      const context = tail.slice(Math.max(0, i - 10), i + 8).join("\n").replace(embedPattern, "");
+      if (!phone.test(context) || !email.test(context)) continue;
+      const branded = web.test(rest);
+      const prior = tail.slice(Math.max(0, i - 10), i).join("\n").replace(embedPattern, "");
+      for (const [, path] of line.matchAll(embedPattern)) {
+        const info = inline.get(path);
+        if (info && (info.labelled || (branded && phone.test(prior) && email.test(prior)))) info.inFooter++;
+      }
+    }
+    tail.length = 0;
+  };
+  for (const line of lines) {
+    if (/^## Earlier message \d+/.test(line)) flush();
+    else if (line.trim()) {
+      if (tail.length === 22) tail.shift();
+      tail.push(line.length > 2048 ? "" : line);
+    }
+  }
+  flush();
+}
+
 export class EmailMedia {
   readonly saved: Media[] = [];
   readonly missing: string[] = [];
   private readonly byId = new Map<string, number>();
+  private readonly inline = new Map<string, InlineImage>();
+  omittedLogos = 0;
   private references = 0;
   incomplete = false;
 
@@ -177,13 +237,16 @@ export class EmailMedia {
         const duplicate = this.byId.has(cid);
         if (duplicate) this.incomplete = true;
         this.byId.set(cid, duplicate ? -1 : this.saved.length);
+        if (part.disposition === "inline" || (!part.disposition && part.related)) {
+          this.inline.set(file.path, { labelled: branding.test(file.label), uses: 0, inFooter: 0 });
+        }
       }
       this.saved.push(file);
     }
   }
 
   // Reserve two private characters only in HTML text. Raw input cannot create an embed.
-  imageToken(src: string): string {
+  imageToken(src: string, alt = ""): string {
     if (!/^cid:/i.test(src)) {
       if (/^data:/i.test(src)) this.incomplete = true;
       return "";
@@ -192,6 +255,17 @@ export class EmailMedia {
     try { id = decodeURIComponent(id); } catch { this.incomplete = true; return ""; }
     const index = this.byId.get(contentId(id));
     if (index === undefined || index < 0 || ++this.references > 256) { this.incomplete = true; return ""; }
+    const info = this.inline.get(this.saved[index].path);
+    if (info) {
+      const description = alt.trim();
+      // An explicit, unrelated description outweighs a generic Outlook filename or small size.
+      if (description && !branding.test(description) && !/^image\d+(?:\.(?:png|jpe?g|gif))?$/i.test(description)) {
+        this.inline.delete(this.saved[index].path);
+      } else {
+        info.uses++;
+        info.labelled ||= branding.test(description);
+      }
+    }
     return "\ue000" + index + "\ue001";
   }
   embed(body: string): string {
@@ -200,6 +274,35 @@ export class EmailMedia {
       file.embedded = true;
       return "![[" + file.path + "]]";
     });
+  }
+  // Called only after all CID references have been rendered, and only on explicit opt-in.
+  applyLogoFilter(body: string): string {
+    if (!this.inline.size || this.incomplete || !body.includes("![[")) return body;
+    const lines = body.split("\n"), omitted = new Set<string>();
+    footerReferences(lines, this.inline);
+    for (const file of this.saved) {
+      const info = this.inline.get(file.path);
+      if (!info || !file.embedded || !info.uses || info.uses !== info.inFooter) continue;
+      const [width, height] = imageSize(file) ?? [0, 0];
+      if (width < 8 || height < 8) continue;
+      // Generic Outlook names need extra evidence. Keep screenshots, square barcodes
+      // and unidentified images, even if they are near the sender's details.
+      const icon = width <= 40 && height <= 40;
+      if (info.labelled ? width <= 640 && height <= 160 :
+        /^image\d+\.(?:png|jpe?g|gif)$/i.test(file.label) && icon) omitted.add(file.path);
+    }
+    this.inline.clear();
+    if (!omitted.size) return body;
+    this.incomplete = true;
+    this.omittedLogos = omitted.size;
+    this.byId.clear();
+    this.saved.splice(0, this.saved.length, ...this.saved.filter(file => !omitted.has(file.path)));
+    const output: string[] = [];
+    for (const line of lines) {
+      const filtered = line.replace(embedPattern, (match, path: string) => omitted.has(path) ? "" : match);
+      if (filtered === line || filtered.trim()) output.push(filtered);
+    }
+    return output.join("\n");
   }
   append(lines: string[], literal: (s: string) => string): void {
     const gallery = this.saved.filter(file => !file.embedded);
