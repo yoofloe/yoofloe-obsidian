@@ -1,9 +1,9 @@
 {
   "id": "yoofloe",
   "name": "Yoofloe",
-  "version": "0.9.47",
+  "version": "0.9.48",
   "minAppVersion": "1.11.5",
-  "description": "Research, write and organize Markdown with your own OpenAI key. Optional Calendar and ChronoHUD context on Android. Visit www.yoofloe.com.",
+  "description": "Research, write, and organize notes with your OpenAI API key. Convert emails and Excel attachments to Markdown locally.",
   "author": "Yoofloe",
   "isDesktopOnly": false,
   "authorUrl": "https://yoofloe.com"
