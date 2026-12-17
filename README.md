@@ -42,9 +42,12 @@ on its original. When the main note already exists, this creates a separate **(e
 - Files are stored beside the notes under **Email files** in a subfolder named after the decoded email subject.
   An empty subject falls back to the email filename. Unsupported path and link characters are replaced,
   long names are shortened, and duplicate titles get a number such as **Meeting (2)**.
-  Existing folders stay where they are. For a note created with a 0.9.40 hash folder, right-click the
-  Markdown note and choose **Rename email attachment folder**. Review the new path and confirm to update
-  the folder and links. Wait for attachments to sync first. Shared or incomplete folders are skipped.
+  When Yoofloe detects older hash folders, choose **Review folders** in the notice or run
+  **Yoofloe: Organize email folders** from the command palette. You can also right-click **Email files**
+  to review just that folder. Wait for sync to finish and run the review on one device.
+  Check the paths and skipped items, then choose **Rename all and update links** once.
+  Shared, incomplete or changed folders are skipped. Stop after the current folder and review again to continue.
+  For one message, right-click its Markdown note and choose **Rename email attachment folder**.
   Embedded images use local
   references. Image and PDF attachments can be previewed in the note. Other supported files open via links
   and may need a compatible app. Only open attachments you trust. External images are never requested.
