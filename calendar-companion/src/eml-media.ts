@@ -8,12 +8,17 @@ const types = new Map([
   ["application/pdf", "pdf"], ["text/plain", "txt"], ["text/csv", "csv"], ["application/json", "json"],
   ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"],
   ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"],
+  ["application/vnd.ms-excel.sheet.macroenabled.12", "xlsm"],
   ["application/vnd.ms-excel.sheet.binary.macroenabled.12", "xlsb"],
   ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx"],
   ["application/msword", "doc"], ["application/vnd.ms-excel", "xls"], ["application/vnd.ms-powerpoint", "ppt"]
 ]);
 const extensions = new Set(types.values());
-const office = new Map([["xlsx", "xl/workbook.xml"], ["xlsb", "xl/workbook.bin"], ["docx", "word/document.xml"], ["pptx", "ppt/presentation.xml"]]);
+const office = new Map([["xlsx", "xl/workbook.xml"], ["xlsm", "xl/workbook.xml"], ["xlsb", "xl/workbook.bin"], ["docx", "word/document.xml"], ["pptx", "ppt/presentation.xml"]]);
+
+export function isExcelPart(part: Attachment): boolean {
+  return /^xls[xbm]?$/.test(types.get(part.mimeType) ?? "") || /\.xls[xbm]?$/i.test(part.filename?.trim() ?? "");
+}
 
 // Read ZIP directory names only. Do not inflate or execute any document or macro.
 function officeContainer(data: Uint8Array, required: string): boolean {

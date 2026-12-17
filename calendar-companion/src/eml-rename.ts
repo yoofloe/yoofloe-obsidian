@@ -5,7 +5,7 @@ import { inputDigest } from "./question-input";
 
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/") + 1) + "Email files/";
 const oldFolder = /^[a-f0-9]{24}$/;
-const attachmentName = /^\d{3}(?:-[a-zA-Z0-9-]+)?\.(?:png|jpg|webp|gif|pdf|txt|csv|json|docx?|xlsx?|xlsb|pptx?)$/;
+const attachmentName = /^\d{3}(?:-[a-zA-Z0-9-]+)?\.(?:png|jpg|webp|gif|pdf|txt|csv|json|docx?|xls[xbm]?|pptx?)$/;
 
 /** Context-menu discovery uses only the chosen note's indexed links. */
 export function hasLegacyEmailFolder(app: App, file: TFile): boolean {

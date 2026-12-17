@@ -1,11 +1,12 @@
 {
   "name": "yoofloe-calendar-companion",
-  "version": "0.9.42",
+  "version": "0.9.43",
   "private": true,
   "type": "module",
   "dependencies": {
     "htmlparser2": "12.0.0",
-    "postal-mime": "4.2.1"
+    "postal-mime": "4.2.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "scripts": {
     "build": "node build.mjs",

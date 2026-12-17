@@ -20,6 +20,13 @@ Yoofloe checks indexed folder names locally to offer cleanup of older email atta
 Opening the review reads matching email notes. Only your approval starts renaming folders and updating links.
 This operation leaves the original emails, import options and attachment contents unchanged.
 
+**Excel tables in note** copies workbook values into the Markdown note. Those values may sync, be indexed,
+be backed up or be included in later AI tasks even if the workbook file itself is excluded from sync.
+The choice is off for existing automatic folders until enabled. Review the option on new folder setup and
+manual imports. A locally bundled worker processes the workbook without calling a model or loading remote
+resources. Hidden flags are respected where identified. Visible formulas can include saved results derived
+from hidden data. Check the note before sharing. A limited or failed preview blocks automatic removal of the email.
+
 Automatic cleanup is a separate device-local choice, off by default. After verification, the selected option
 moves the original to the vault's local `.trash` or permanently deletes it without using trash.
 Permanent deletion requires explicit confirmation, including for previously saved emails without notes.

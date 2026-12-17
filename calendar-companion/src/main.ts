@@ -33,6 +33,7 @@ import { attachmentStore, MAX_ATTACHMENT_BYTES } from "./attachments";
 import { boundedOpenAiDownload, providerFiles } from "./provider-files";
 import { WorkspaceNotePicker } from "./note-picker";
 import { EmailImporter } from "./eml-import";
+import { hasExcelLinks } from "./eml-existing-excel";
 import { hasLegacyEmailFolder, isLegacyEmailDirectory } from "./eml-rename";
 
 const STORE_URL = "https://play.google.com/store/apps/details?id=com.yoofloe.calendar";
@@ -94,8 +95,12 @@ export default class YoofloeAiPlugin extends Plugin {
       this.registerEvent(this.app.workspace.on("file-menu", (menu, file, _source, leaf) => {
         if (file instanceof TFile && file.extension.toLowerCase() === "eml")
           menu.addItem(item => item.setTitle("Convert email to Markdown").setIcon("mail").onClick(() => email.confirmFile(file)));
-        if (file instanceof TFile && file.extension.toLowerCase() === "md" && hasLegacyEmailFolder(this.app, file))
-          menu.addItem(item => item.setTitle("Rename email attachment folder").setIcon("folder-pen").onClick(() => void email.renameFolder(file)));
+        if (file instanceof TFile && file.extension.toLowerCase() === "md") {
+          if (hasExcelLinks(this.app, file))
+            menu.addItem(item => item.setTitle("Add Excel tables").setIcon("table").onClick(() => void email.addExcel(file)));
+          if (hasLegacyEmailFolder(this.app, file))
+            menu.addItem(item => item.setTitle("Rename email attachment folder").setIcon("folder-pen").onClick(() => void email.renameFolder(file)));
+        }
         if (file instanceof TFolder)
           menu.addItem(item => item.setTitle("Automatic email notes").setIcon("folder-input").onClick(() => email.configure(file)));
         if (file instanceof TFolder && file.name === "Email files")
