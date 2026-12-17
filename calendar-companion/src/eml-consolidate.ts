@@ -37,7 +37,8 @@ function exactReferences(text: string, asset: Asset): boolean {
   const message = /^## Message\r?$/m.exec(text);
   if (!/^# [^\r\n]+/.test(text) || !message || text.indexOf(asset.path) < message.index) return false;
   // Older exports have no stamp. Require their generated header layout as well as an indexed link.
-  if (!mailStamp(text) && !/^# [^\r\n]+\r?\n\r?\n(?:\*\*(?:From|Date|To|Cc)\*\* · [^\r\n]*\r?\n)*\r?\n$/.test(text.slice(0, message.index))) return false;
+  if (!mailStamp(text) && !/^# [^\r\n]+\r?\n<!-- yoofloe-layout:v1 -->\r?\n/.test(text) &&
+      !/^# [^\r\n]+\r?\n\r?\n(?:\*\*(?:From|Date|To|Cc)\*\* · [^\r\n]*\r?\n)*\r?\n$/.test(text.slice(0, message.index))) return false;
   if (/\.xls[bxm]?$/.test(asset.path) && /^### Pending Excel table\r?$/m.test(text)) return false;
   const marker = "[[" + asset.path + "]]";
   return text.split(marker).length === asset.count + 1 && text.split(asset.path).length === asset.count + 1;

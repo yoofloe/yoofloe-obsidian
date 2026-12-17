@@ -1,4 +1,5 @@
 import { inputDigest } from "./question-input";
+import { comparableLayout } from "./eml-format";
 
 const marker = /^<!-- yoofloe-email:v1 ([a-f0-9]{64}) (-|[a-f0-9]{64}) -->\r?$/m;
 export interface MailStamp { source: string; id: string }
@@ -20,7 +21,7 @@ export function stampMail(markdown: string, stamp: MailStamp): string {
 
 /** For possible matches only. Rendering differences must never be treated as proof of equality. */
 export function comparableMail(markdown: string): string {
-  return markdown.split(/^## Excel tables\r?$/m, 1)[0].replace(marker, "")
+  return comparableLayout(markdown.split(/^## Excel tables\r?$/m, 1)[0]).replace(marker, "")
     .replace(/!?\[\[[^\]\r\n]*?Email files\/[^\]\r\n]+\]\]/g, "")
     .replace(/^> \[!info\]- In the original email[^\n]*(?:\n> - [^\n]*)*/gm, "")
     .replace(/^## (?:Attachments|Kept in the original email)\r?$\s*[\s\S]*/m, "")
