@@ -115,9 +115,10 @@ test('sparse cells, formatting and inert Markdown preserve values without expand
   assert.match(result.markdown,/00012/);
   assert.match(result.markdown,/15&#37;/);
   assert.match(result.markdown,/a&#124;b/);
-  assert.doesNotMatch(result.markdown,/Below limit|<script>|!\[\[Note|https:\/\//);
-  assert(result.previewPartial);
-  assert(!result.canTrash);
+  assert.doesNotMatch(result.markdown,/<script>|!\[\[Note|https:\/\//);
+  assert.match(result.markdown,/\| 200 \| Below limit/);
+  assert(!result.previewPartial);
+  assert(result.canTrash);
 });
 
 test('a failed or cancelled preview leaves the message and originals intact',async()=>{
@@ -161,15 +162,16 @@ test('timeout stops the worker exactly once, ignores late output and preserves t
   } finally { globalThis.Worker=prev;window.setTimeout=originalTimer; }
 });
 
-test('a blank first window is retried once with real coordinates, and an empty workbook explains the limit',async()=>{
+test('all populated coordinates survive a sparse opening and an empty workbook gives a reason',async()=>{
   const bytes=workbook('xlsx',[],(_wb,ws)=>{
     ws.A129={t:'s',v:'Late value'};ws.B129={t:'s',v:'PRIVATE_COLUMN'};
     ws['!cols']=[{},{hidden:true}];ws.A513={t:'s',v:'BELOW_LIMIT'};ws['!ref']='A1:B513';
   });
   const deferred=await emailPackage(email([bytes,'sparse.xlsx']),dir,true,true);
   assert.match(deferred.markdown,/\| 129 \| Late value/);
-  assert.doesNotMatch(deferred.markdown,/PRIVATE_COLUMN|BELOW_LIMIT/);
-  assert(deferred.previewPartial);assert(!deferred.canTrash);
+  assert.doesNotMatch(deferred.markdown,/PRIVATE_COLUMN/);
+  assert.match(deferred.markdown,/\| 513 \| BELOW&#95;LIMIT/);
+  assert(!deferred.previewPartial);assert(deferred.canTrash);
   const empty=await emailPackage(email([workbook('xlsx',[['']]),'empty.xlsx']),dir,true,true);
   assert.equal(empty.excelIssues[0].code,'empty');
   assert.match(empty.markdown,/No visible saved values/);assert(!empty.canTrash);
@@ -184,25 +186,73 @@ test('the actual bundled worker retries a large worksheet and preserves original
   entry.content=Buffer.from(xml);entry.size=entry.content.length;
   const book=Buffer.from(CFB.write(z,{fileType:'zip',type:'array',compression:false}));
   const result=await emailPackage(email([book,'large.xlsx']),dir,true,true);
-  assert.equal(result.excelIssues[0]?.code,'reduced');
-  assert.match(result.markdown,/First/);assert.match(result.markdown,/Large workbook preview/);
-  assert.doesNotMatch(result.markdown,/OMITTED/);
-  assert.equal(result.canTrash,false);assert.equal(result.previewPartial,true);
+  assert.deepEqual(result.excelIssues,[]);
+  assert.match(result.markdown,/First/);assert.match(result.markdown,/\| 35000 \| OMITTED/);
+  assert.doesNotMatch(result.markdown,/Partial/);
+  assert.equal(result.canTrash,true);assert.equal(result.previewPartial,false);
   assert.equal(Buffer.compare(Buffer.from(result.assets[0].data),book),0);
 });
 
-test('very wide sheets use bounded, ordered column groups and workbook counts are capped',async()=>{
+test('wide sheets preserve late columns, all five workbooks and narrow Markdown groups',async()=>{
   const data=workbook('xlsx',[Array.from({length:92},(_,i)=>'C'+i),Array.from({length:92},(_,i)=>i)]);
   const before=workers;
   const result=await emailPackage(email(...Array.from({length:5},(_,i)=>[data,'file'+i+'.xlsx'])),dir,true,true);
-  assert.equal(workers-before,4);
+  assert.equal(workers-before,5);
   assert.equal(result.assets.length,5);
-  assert(!result.canTrash);
-  assert.equal(result.markdown.match(/^### file/gm).length,4);
+  assert(result.canTrash);
+  assert.equal(result.markdown.match(/^### file/gm).length,5);
   assert.match(result.markdown,/C79/);
-  assert.doesNotMatch(result.markdown,/C80/);
+  assert.match(result.markdown,/C80/);assert.equal(result.markdown.split('C91').length,6);
   for(const row of result.markdown.split('\n').filter(l=>l.startsWith('> |'))) assert(row.split('|').length<=6);
   assert(Buffer.byteLength(result.markdown)<2*1024*1024);
+});
+
+test('late sheets and long cell values are preserved in full without breaking narrow tables',async()=>{
+  const data=workbook('xlsx',[['start']],wb=>{
+    for(let i=2;i<=20;i++)utils.book_append_sheet(wb,utils.aoa_to_sheet([['Row '+i,'Long'.repeat(100)+'Z'+i]]),'Tab'+i);
+  });
+  const result=await emailPackage(email([data,'all.xlsx']),dir,true,true);
+  assert.match(result.markdown,/Tab20/);
+  assert(result.markdown.replaceAll('<wbr>','').includes('Long'.repeat(100)+'Z20'));
+  assert(!result.previewPartial);assert(result.canTrash);
+});
+
+test('a failed workbook near the note limit is recorded or refuses the note, never silently accepted',async()=>{
+  const file=workbook();
+  const content=new TextDecoder().decode(email([file,'empty.xlsx']));
+  const prev=globalThis.Worker;
+  try{
+    globalThis.Worker=undefined;
+    const bytes=extra=>new TextEncoder().encode(content.replace('\r\nBody\r\n','\r\nBody\r\n'+
+      ('A'.repeat(1000)+'\r\n').repeat(2080)+'B'.repeat(extra)+'\r\n')).buffer;
+    const initial=await emailPackage(bytes(1),dir,true,false);
+    const extra=2*1024*1024-Buffer.byteLength(initial.markdown)-110;
+    assert(extra>0);
+    const result=await emailPackage(bytes(extra),dir,true,true);
+    assert(!result.canTrash && result.previewPartial);
+    assert(result.markdown.includes('No preview available'));
+    await assert.rejects(emailPackage(bytes(extra+106),dir,true,true),/too large/);
+  }finally{globalThis.Worker=prev}
+});
+
+test('a multi-page workbook keeps every coordinate exactly once and publishes links to all pages',async()=>{
+  const values=Array.from({length:6500},(_,i)=>['Order-'+String(i).padStart(6,'0'),'Value '+i,1,2,3,4,5,6,7,8]);
+  const data=workbook('xlsx',values);
+  const result=await emailPackage(email([data,'orders.xlsx']),dir,true,true,()=>true,undefined,'Mail/');
+  assert(!result.previewPartial);assert(result.pages.length>1);assert(result.canTrash);
+  const tables=result.pages.map(p=>p.text).join('').replaceAll('<wbr>','');
+  const coordinates=Array.from(tables.matchAll(/> \| (\d+) \| Order-(\d+) \| Value (\d+) \|/g));
+  assert.equal(coordinates.length,6500);
+  for(const [i,[,row,id,value]] of coordinates.entries()) {
+    assert.equal(+row,i+1);assert.equal(+id,i);assert.equal(+value,i);
+  }
+  assert(tables.includes('Order-006499'));
+  assert(!tables.includes('Partial'));
+  for(const page of result.pages){
+    assert(result.markdown.includes('[['+page.path+'|'));
+    assert(page.path.startsWith('Mail/Excel tables/'));
+    assert(Buffer.byteLength(page.text)<270*1024);
+  }
 });
 
 test('an unavailable worker leaves the original links eligible for a later approved retry, without duplicating text',async()=>{

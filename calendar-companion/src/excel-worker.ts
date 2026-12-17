@@ -1,6 +1,6 @@
 import { workbookTables, type ExcelJob } from "./excel-tables";
 import { ExcelFailure } from "./excel-failure";
-import { prepareLargeWorkbook } from "./excel-large";
+import { workbookWindows } from "./excel-large";
 
 // The worker receives only one local workbook, its format and its output budget.
 async function processWorkbook(job: ExcelJob) {
@@ -12,9 +12,15 @@ async function processWorkbook(job: ExcelJob) {
     // bypass malformed, encrypted or unsupported package checks.
     if (job.ext !== "xlsx" || !(error instanceof ExcelFailure) ||
         error.code !== "size" && error.code !== "expanded") throw error;
-    const data = await prepareLargeWorkbook(job.data);
-    const result = workbookTables({ ...job, data });
-    return result.markdown ? { ...result, partial: true, code: "reduced" } : { code: "empty" };
+    const blocks: string[] = [];
+    let budget = job.budget;
+    for await (const data of workbookWindows(job.data)) {
+      const { markdown } = workbookTables({ ...job, data, budget });
+      if (!markdown) continue;
+      budget -= new TextEncoder().encode(markdown).byteLength;
+      blocks.push(markdown);
+    }
+    return blocks.length ? { markdown: blocks.join(""), partial: false } : { code: "empty" };
   }
 }
 

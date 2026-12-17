@@ -43,7 +43,8 @@ function fixture(body) {
   class Worker {
     postMessage({data}){
       sent.push({value:hash(data),reads:reads.length});
-      queueMicrotask(()=>this.onmessage({data:{markdown:'> | '+sent.length+' |\n\n',partial:false}}));
+      const markdown=body.includes(' · Partial')?'> [!example]+ Data · 2 rows · 1–2\n>\n> | Row | A |\n> | ---: | --- |\n> | 1 | earlier |\n> | 2 | later |\n\n':'> | '+sent.length+' |\n\n';
+      queueMicrotask(()=>this.onmessage({data:{markdown,partial:false}}));
     }
     terminate(){}
   }
@@ -140,6 +141,42 @@ test('four inaccessible pending workbooks cannot prevent approval of the remaini
   assert.equal((f.note.data.match(/^## Excel tables/gm)||[]).length,1);
   assert.equal((f.note.data.match(/^### Pending Excel table/gm)||[]).length,4);
   assert.deepEqual([...(await f.plan()).names],[ref(5),ref(6),ref(7),ref(8)]);
+});
+
+test('rebuilding an earlier partial section backs up first and preserves annotations, originals and links',async()=>{
+  const original=base.replace('# Order','# Order\n<!-- yoofloe-email:v1 '+'1'.repeat(64)+' - -->')+link(1)+
+    '\n## Excel tables\n\nStored values · Expand a sheet to see the original row numbers and column letters.\n\n'+
+    '### data.xlsx\n\n> [!example]- Data · 1 row · Partial\n>\n> | Row | A |\n> | ---: | --- |\n> | 1 | earlier |\n\n'+
+    '_Partial preview. See the original workbook for omitted data._\nUser annotation\n';
+  for(const issue of ['none','backup','corrupt','edited','changed','missing link','renamed workbook','redirect','same basename','changed values','short ellipsis']){
+    const f=fixture(original);
+    f.file(ref(1),bytes('test'));
+    const copies=new Map();f.vault.configDir='.obsidian';
+    f.vault.adapter={exists:async p=>copies.has(p),mkdir:async()=>{},
+      write:async (p,t)=>{if(issue==='backup')throw Error('offline');copies.set(p,t);if(issue==='changed')f.note.data+='change'},
+      read:async p=>issue==='corrupt'?'bad':copies.get(p)};
+    if(issue==='edited')f.note.data=f.note.data.replace('earlier |','earlier |\nMy own comment');
+    if(issue==='missing link')f.note.data=f.note.data.replace('_Partial preview.','### missing.xlsx\n> | 2 | preserve this |\n_Partial preview.');
+    if(issue==='renamed workbook')f.note.data=f.note.data.replace('### data.xlsx','### other.xlsx');
+    if(issue==='redirect'||issue==='same basename'){
+      const replacement=issue==='redirect'?ref(1).replace('data.xlsx','different.xlsx'):ref(1).replace('/Order/','/Other/');
+      f.note.data=f.note.data.replace(ref(1),replacement);
+      f.file(replacement,bytes('other'));
+    }
+    if(issue==='changed values')f.note.data=f.note.data.replace('1 | earlier','1 | unknown');
+    if(issue==='short ellipsis')f.note.data=f.note.data.replace('1 | earlier','1 | ear…');
+    const plan=await f.plan();
+    if(['edited','missing link','renamed workbook','redirect','same basename'].includes(issue)){assert.equal(plan,null);assert.equal(copies.size,0);continue;}
+    assert(plan.rebuild);assert.equal(copies.size,0);
+    const result=await plan.apply();
+    if(issue==='short ellipsis')assert.equal(result,'mismatch');
+    if(issue!=='none'){assert.notEqual(result,'ok');assert.equal(f.writes.length,0);continue;}
+    assert.equal(result,'ok');
+    assert.deepEqual([...copies.values()],[original]);
+    assert.equal(f.writes.length,1);
+    assert(f.note.data.includes(link(1)));assert(f.note.data.endsWith('User annotation\n'));
+    assert(!f.note.data.includes('Partial'));assert.equal(await f.plan(),null);
+  }
 });
 
 test('repeated pending blocks are ambiguous and cannot result in two copies of a section',async()=>{

@@ -97,6 +97,16 @@
 .y-ai-email-batch .y-ai-email-preview > br { display:block; content:""; margin-block:0.5rem; }
 .y-ai-email-batch .y-ai-email-batch-row label { display:flex; gap:0.4rem; align-items:flex-start; cursor:pointer; padding-block:6px; }
 .y-ai-email-batch .y-ai-email-batch-row label input { flex:none; }
+.y-ai-cleanup .y-ai-cleanup-check { display:flex; align-items:flex-start; gap:0.5rem; padding:0.35rem 0; cursor:pointer; font-size:var(--font-ui-small); }
+.y-ai-cleanup .y-ai-cleanup-check input { flex:none; margin-top:0.2em; }
+.y-ai-cleanup .y-ai-cleanup-check span { min-width:0; overflow-wrap:anywhere; }
+.y-ai-cleanup .y-ai-cleanup-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.y-ai-cleanup button[aria-pressed=true] { background:var(--interactive-accent); color:var(--text-on-accent); }
+.y-ai-cleanup .y-ai-check-code { user-select:all; text-align:center; font-size:1.15rem; padding:0.75rem; background:var(--background-secondary); border-radius:var(--radius-s); }
+.y-ai-cleanup .modal-content input[type=text] { width:100%; min-width:0; padding:0.5rem; }
+.y-ai-cleanup .modal-content p { margin:0 0 0.4rem; font-size:var(--font-ui-small); }
+.y-ai-cleanup .modal-content > div[hidden] { display:none; }
+.y-ai-cleanup .modal-content > .modal-button-container { position:sticky; bottom:0; background:var(--background-primary); padding-block:6px; }
 .y-ai-email-import .y-ai-email-detail { font-size:var(--font-ui-small); margin:0 0 8px; overflow-wrap:anywhere; }
 .y-ai-email-import .y-ai-email-detail summary { color:var(--text-accent); padding-block:6px; cursor:pointer; }
 .y-ai-email-import .y-ai-email-detail .setting-item { margin-inline-start:1rem; padding-block:6px; }

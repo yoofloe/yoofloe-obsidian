@@ -4,6 +4,8 @@ import { Parser } from "htmlparser2";
 import { EmailMedia, intactTransfer, isExcelPart, type EmailAsset } from "./eml-media";
 import { formatExisting, type MailFormat } from "./eml-format";
 import type { ExcelIssue } from "./excel-failure";
+import type { TablePage } from "./excel-pages";
+import { NO_TABLES } from "./excel-preview";
 
 const MAX_BODY = 4 * 1024 * 1024;
 const MAX_NOTE = 2 * 1024 * 1024;
@@ -184,13 +186,16 @@ function address(item: Address): string {
 
 interface EmailPackage {
   markdown: string;
+  unformatted: string;
   messageId?: string;
   directory: string;
   previewPartial: boolean;
   excelIssues: ExcelIssue[];
+  pages: TablePage[];
   assets: EmailAsset[];
   skipped: number;
   canTrash: boolean;
+  verifiedContent: boolean;
   omittedLogos: number;
 }
 
@@ -200,12 +205,12 @@ export async function emailMarkdown(bytes: ArrayBuffer): Promise<string> {
 
 type AssetDirectory = string | ((subject: string) => Promise<string>);
 export function emailPackage(bytes: ArrayBuffer, assetDir: AssetDirectory | undefined, assessCleanup = true,
-  excel = false, current: () => boolean = () => true, format?: MailFormat): Promise<EmailPackage> {
-  return convert(bytes, assetDir, assessCleanup, excel, current, format);
+  excel = false, current: () => boolean = () => true, format?: MailFormat, pageRoot?: string): Promise<EmailPackage> {
+  return convert(bytes, assetDir, assessCleanup, excel, current, format, pageRoot);
 }
 
 async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessCleanup = false,
-  excel = false, current: () => boolean = () => true, format?: MailFormat): Promise<EmailPackage> {
+  excel = false, current: () => boolean = () => true, format?: MailFormat, pageRoot?: string): Promise<EmailPackage> {
   if (bytes.byteLength > 25 * 1024 * 1024) throw Error("Message too large");
   const mail = await PostalMime.parse(bytes, { forceRfc822Attachments: true, maxPartCount: 512, maxNestingDepth: 32, maxHeadersSize: 512 * 1024 });
   if (!completeMultipart(bytes, mail.headers.find(h => h.key === "content-type")?.value ?? "")) throw Error("Incomplete multipart message");
@@ -229,8 +234,11 @@ async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessClea
   let body = "", textPresent = false;
   if (mail.html && mail.html.length <= MAX_BODY) {
     try {
-      body = render(htmlParts(mail.html, media, format?.readable));
-      textPresent = !!body.replace(/\ue000\d+\ue001/g, "").trim();
+      const parts = htmlParts(mail.html, media, format?.readable);
+      body = render(parts);
+      const hasText = (part: string) => !!part.replace(/\ue000\d+\ue001/g, "").trim();
+      textPresent = parts.some(p => typeof p === "string" ? hasText(p) :
+        Array.isArray(p) ? p.some(row => row.cells.some(hasText)) : hasText(p.pre));
       if (media) body = media.embed(body);
     } catch { body = ""; }
   }
@@ -242,17 +250,20 @@ async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessClea
     textPresent = !!mail.text.trim();
   }
   if (!body && (mail.html?.trim() || mail.text?.trim())) throw Error("No readable body");
+  const intactMedia = media && !media.incomplete && !media.missing.length;
   if (media && format?.hideLogos) body = media.applyLogoFilter(body);
   lines.push("", "## Message", "", body || "_No text body. See the original email._", "");
   const omittedLogos = media?.omittedLogos ?? 0;
   if (omittedLogos) lines.push("<!-- yoofloe-omitted-logos:" + omittedLogos + " -->", "");
   media?.append(lines, literal);
-  let markdown = lines.join("\n");
+  const unformatted = lines.join("\n");
+  let markdown = unformatted;
   if (format?.readable) markdown = formatExisting(markdown, format);
   const remaining = MAX_NOTE - new TextEncoder().encode(markdown).byteLength;
   if (remaining < 0) throw Error("Note too large");
   let previewPartial = false;
   let excelIssues: ExcelIssue[] = [];
+  let pages: TablePage[] = [];
   const books = excel ? mail.attachments.filter(isExcelPart) : [];
   if (books.length) {
     try {
@@ -260,19 +271,26 @@ async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessClea
       // Text-only imports use the same validated bytes, without creating files or emitting their paths.
       const inputs = media ?? new EmailMedia(books, "Excel");
       // Leave space for the source stamp that the importer appends after rendering.
-      const preview = await excelPreview(inputs.saved, books.length, remaining - 180, current);
-      previewPartial = preview.partial;
+      const preview = await excelPreview(inputs.saved, books.length, remaining - 180, current, "import", undefined, undefined, pageRoot);
+      previewPartial = preview.partial || preview.rendered.length !== books.length || !preview.markdown;
+      pages = preview.pages;
       excelIssues = preview.issues;
-      markdown += preview.markdown;
+      markdown += preview.markdown || NO_TABLES;
     } catch {
       previewPartial = true;
+      markdown += NO_TABLES;
       excelIssues = [{ path: "", code: "parse" }];
     }
+    // Never persist an unmarked failure as an apparently complete export.
+    if (new TextEncoder().encode(markdown).byteLength > MAX_NOTE) throw Error("Note too large");
   }
-  // The extra transfer pass is only necessary for a requested move to trash.
-  const canTrash = assessCleanup && !omittedLogos && !previewPartial && !!media && !media.incomplete && !media.missing.length && textPresent &&
+  // Count original parts before any byte-identical assets are shared. An intentional
+  // logo omission cannot excuse any pre-existing MIME or CID failure.
+  const verifiedContent = assessCleanup && !!intactMedia && !!media && textPresent &&
+    media.saved.length + omittedLogos === mail.attachments.length &&
     ![mail.text, mail.html, markdown].some(s => s && (s.length > MAX_BODY || s.includes("\ufffd") ||
-      s.includes("\0") || s.includes("-----BEGIN PGP MESSAGE-----"))) && intactTransfer(bytes, media.saved.length);
-  return { markdown, messageId: mail.messageId, directory, previewPartial, assets: media?.saved.map(({ path, data }) => ({ path, data })) ?? [],
+      s.includes("\0") || s.includes("-----BEGIN PGP MESSAGE-----"))) && intactTransfer(bytes, mail.attachments.length);
+  const canTrash = verifiedContent && !omittedLogos && !previewPartial;
+  return { markdown, unformatted, verifiedContent, pages, messageId: mail.messageId, directory, previewPartial, assets: media?.saved.map(({ path, data }) => ({ path, data })) ?? [],
     skipped: media?.missing.length ?? 0, canTrash, omittedLogos, excelIssues };
 }

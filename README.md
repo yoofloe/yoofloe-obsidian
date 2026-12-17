@@ -52,7 +52,7 @@ the formatted note. Removing the plugin folder or its backups can remove this re
 
 **Skip signature logos** is off by default. When saving attachments you can opt in to omit small
 inline graphics with strong evidence of signature branding. Ambiguous images and regular attachments
-stay. This only affects new imports. Excluding a graphic always keeps the original email.
+stay. This only affects new imports. Excluding a graphic keeps the original unless you separately approve cleanup for excluded logos.
 
 ### Review duplicates
 
@@ -100,27 +100,27 @@ Yoofloe checks the recorded source digest and attachment identity before using i
 This only recovers tables from verified links. It does not recreate files. Without a local source,
 retry on the device with the attachments. Text-only exports may require a new manual conversion.
 
-Earlier generic failure notices may have no recorded cause. New failures explain the problem and the
-next step. A retry works on missing tables and keeps successful tables and annotations. If more than
-four files are eligible, choose a group of up to four files. You can skip a group of unreadable files
-and try another group without loading the rest. A limited table already showing visible rows
-is a preview, not a pending conversion. Open the original workbook for all values.
+If your note contains an earlier **Partial preview**, use the same command on the device with the workbooks.
+Yoofloe rebuilds a recognized generated section after approval. It first verifies a plain text backup in
+`plugins/yoofloe/email-table-backups/` under your vault configuration folder. User text after the generated
+footer stays in place. If any workbook fails, the old section remains. Edited sections the plugin cannot
+identify may require a new manual conversion.
 
-- XLSX, XLSB, XLS and XLSM are processed locally. The converter reads stored cell values without running formulas
-  or macros. A cached calculation may be out of date. It skips marked hidden sheets, rows and columns. It does
-  not reproduce charts, formatting, filters or the workbook layout.
-- Expand the sheet headings under **Excel tables**. Short tables show row numbers beside up to three data
-  columns. Wide reports can show column letters down the left with up to three original rows side by side.
-- Previews are bounded for mobile use. Each pass considers up to four workbooks, the first 16 sheets,
-  128 rows, up to 80 populated columns and 160 characters per cell. If the first pass finds no visible
-  values, one deeper scan through row 512 can recover a limited preview. The combined preview per pass
-  is at most 384 KiB within the 2 MiB note limit. Large or partial previews retain the original email when incomplete.
-  Keep the original workbook for all data. Ordinary preview limits are 8 MiB per workbook (4 MiB for XLS)
-  and 32 MiB declared expanded ZIP content. Standard XLSX and XLSM files that exceed regular limits may
-  use a streaming preview up to 20 MiB input, 96 MiB declared expansion and 48 MiB per part. It reads
-  bounded XML prefixes, validates consumed sizes and checksums, and always keeps the original email.
-  Protected, damaged, unsupported, very complex or slow files may have no preview. Imports still require
-  a complete email of at most 25 MiB, including encoding overhead.
+- XLSX, XLSB, XLS and XLSM are processed locally. The converter reads saved visible cell values. It skips marked
+  hidden sheets, rows and columns. It does not run formulas or macros. A cached calculation can be out of
+  date. Formulas without cached results, charts, filters and original layout are outside this export.
+- Open **Excel tables** in the mail note. Each narrow group includes the original row numbers and column letters.
+  Expand the next group for further rows. The previous cutoffs at 128 rows, 80 columns, 16 sheets and 160
+  characters per cell no longer truncate the export. New imports process the workbooks in sequence.
+- Up to 512 KiB of tables can fit in the email note. Larger exports link to complete Markdown pages under
+  **Excel tables** beside the note. Include this folder in sync. Existing pages are reused only when identical.
+  Avoid moving or deleting shared pages. If interrupted, a verified page may exist before its note link is saved.
+- Safety limits include a 25 MiB email, 16 MiB of rendered table data per pass, 160 linked pages,
+  4 MiB XLS and 8 MiB XLSB. The streaming XLSX and XLSM reader accepts compatible workbooks up to
+  20 MiB with at most 32 sheets, 96 MiB of declared expansion and 48 MiB per part. It uses bounded
+  row windows. Unsupported formats, protected files, resource limits or timeouts can prevent conversion.
+  An unsuccessful workbook gets a reason rather than a table missing its final rows. You can retry
+  missing tables in groups of up to four files. A failed workbook blocks automatic cleanup.
 
 ### Attachments and original emails
 
@@ -148,12 +148,30 @@ on its original. When the main note already exists, this creates a separate **(e
   PPT and PPTX. Up to 80 files, 20 MiB per file and 24 MiB combined. Unsupported or incomplete attachments
   stay in the original. File format checks cannot certify that an attachment is safe to open.
 - Under **Import options → After automatic import**, choose **Keep original** (default), **Move to vault trash**
-  or **Delete permanently**. Previous keep and trash choices stay in place on update. Changing to permanent
-  deletion requires a separate confirmation for this folder and device. It bypasses trash and cannot be undone.
-  It applies to future automatic conversions, including emails already in the folder without notes.
-- Both removal choices require attachment saving. The note, exported files and original are checked locally
-  before removal. Manual conversions, skipped files, conflicts and failed checks keep the original.
-  Local checks cannot confirm delivery to another device. Verify sync first and keep a separate backup.
+  or **Review after sync**. Automatic trash requires attachment saving and checks the new note, table pages,
+  original message and saved attachment bytes. With **Skip signature logos**, an additional
+  **Allow trash after excluding logos** switch is required to trash emails with omitted graphics.
+  Failed, ambiguous, duplicate and manual imports keep their originals.
+- **Upgrade from 0.9.46**. The former permanent option now keeps originals for review. It never silently
+  deletes or moves them. Automatic trash verifies local files only. A removal may sync to other devices.
+
+### Clean up existing originals
+
+1. Back up your email separately. Markdown is a reading copy and may omit headers, original formatting,
+   tracking content and link destinations. Finish syncing before you start.
+2. On the original device, right-click the mail folder and choose **Clean up original emails**.
+   The scan checks only direct children. Review the reasons under **Kept**. A matching title is insufficient.
+   A source fingerprint and matching sibling note, body and files are required. Older partial tables can
+   qualify if the original workbooks match. Failed or pending conversions stay in place.
+3. Nothing starts selected. Check individual originals or select all eligible items, then choose **Review**.
+   Approve **Move to vault trash** to use the local trash. A change to a file or loss of verification
+   blocks that removal. Stop prevents further items, but cannot undo completed actions.
+4. For permanent removal, first run **Create email sync code** on another device with the same folder and
+   the complete synced copies. Choose **Create code** and let its check file sync. On the original device,
+   select **Permanent**, enter the 12-character code, confirm that you have a backup and approve removal.
+   A code from this installation, an expired code or a different copy cannot authorize deletion.
+   The code lasts 24 hours. It compares content fingerprints from a point in time. It cannot prove a
+   physical device identity, ongoing sync or independent backup. See **PRIVACY.md** for storage details.
 
 ## Note tools
 

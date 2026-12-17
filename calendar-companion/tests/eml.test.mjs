@@ -308,7 +308,7 @@ test('a cached nonmatch becoming a match with the same mtime and size blocks cle
   }
 });
 
-test('a shared attachment changed during the note write blocks permanent source cleanup',async()=>{
+test('a shared attachment changed during the note write blocks automatic trash',async()=>{
   const f=attachmentFixture();
   await f.start(true,'keep');
   const copy=f.addMail('Another.eml',s=>s.replace('Body','A different body'));
@@ -318,10 +318,10 @@ test('a shared attachment changed during the note write blocks permanent source 
     new Uint8Array(f.disk.get(f.bin[0]))[0]^=1;
     return note;
   };
-  await f.start(true,'delete');
+  await f.start(true,'trash');
   assert.equal(f.writes.length,2);assert.equal(f.bin.length,1);
   assert(f.writes[1].text.includes('[['+f.bin[0]+']]'));
-  assert(f.notices.some(s=>s.includes('Permanent deletion was not confirmed')));
+  assert(f.notices.some(s=>s.includes('Could not confirm the original is in vault trash')));
   assert.equal(f.files.get(copy.path),copy);
   noCleanup(f);
 });
@@ -508,13 +508,14 @@ test('existing folders, files and concurrent names are skipped when selecting a 
   assert.equal(f.files.get(old.path),old);
 });
 
-test('permanent cleanup targets only a verified automatic source and preserves manual and blocked originals',async()=>{
+test('permanent cleanup waits for verified sync and review, preserving manual and blocked originals',async()=>{
   const f=attachmentFixture();
   await f.start(true,'delete');
-  assert.deepEqual(f.deleted,['Inbox/New.eml']);
+  assert.deepEqual(f.deleted,[]);
+  assert(f.files.has('Inbox/New.eml'));assert(f.notices.some(s=>s.includes('Waiting for copy verification')));
   assert.equal(f.trash.length,0);
   assert(f.files.has('Inbox/New.md') && f.files.has(f.bin[0]));
-  assert.equal(f.app.loadLocalStorage().cleanup,'verified-permanent-delete-v1');
+  assert.equal(f.app.loadLocalStorage().cleanup,'review-after-sync-v2');
   const g=attachmentFixture();
   new g.TFile(g.folder,'New.md');await g.start(true,'delete');
   assert.equal(g.deleted.length,0);
@@ -529,12 +530,32 @@ test('permanent cleanup targets only a verified automatic source and preserves m
   assert.equal(text.app.loadLocalStorage().cleanup,'keep');assert.equal(text.deleted.length,0);
 });
 
+test('only independent opt-in allows trash for intentionally omitted signature graphics',async()=>{
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+  png.writeUInt32BE(86,16);png.writeUInt32BE(28,20);
+  for(const cleanupLogos of [false,true])for(const missing of [false,true]){
+    const f=attachmentFixture();
+    const rawMail=raw(['Subject: Example','Content-Type: multipart/related; boundary=m','','--m',
+      'Content-Type: text/html; charset=utf-8','','<p>Shipment confirmed.</p><p>Regards,<br>Phone: 12345<br>Email: sender@example.invalid<br><img src="cid:logo" alt="company logo"></p>'+
+      (missing?'<img src="cid:unresolved">':''),'--m','Content-Type: image/png','Content-Disposition: inline; filename="logo.png"',
+      'Content-ID: <logo>','Content-Transfer-Encoding: base64','',png.toString('base64'),'--m--',''].join('\n'));
+    f.setBytes(f.original,rawMail);
+    await f.importer.setFolder(f.folder,{files:true,excel:true,cleanup:'trash',format:{hideLogos:true},cleanupLogos});
+    await f.drain();
+    assert.equal(f.writes.length,1);
+    assert.equal(f.trash.length,Number(cleanupLogos&&!missing));
+    if(!missing)assert(f.writes[0].text.includes('yoofloe-omitted-logos:1'));
+    assert.equal(f.deleted.length,0);
+  }
+});
+
 test('legacy trash, unknown and absent cleanup values never promote to permanent deletion',async()=>{
   for(const cleanup of ['verified-vault-trash','keep','delete',undefined,true,'verified-permanent-delete-v1']){
     const f=attachmentFixture();
     f.app.saveLocalStorage('',{files:true,cleanup,path:'Inbox',created:1});
     await f.importer.restore();await f.drain();
-    assert.equal(f.deleted.length,Number(cleanup==='verified-permanent-delete-v1'));
+    assert.equal(f.deleted.length,0);
+    if(cleanup==='verified-permanent-delete-v1')assert(f.notices.some(s=>s.includes('Waiting for copy verification')));
     assert.equal(f.trash.length,Number(cleanup==='verified-vault-trash'));
   }
 });
@@ -575,13 +596,13 @@ test('switching from permanent to keep stops already queued imports before waiti
   assert(f.files.has(f.original.path));
 });
 
-test('an unconfirmed delete is never retried or downgraded to trash',async()=>{
+test('an unconfirmed trash move is never retried or escalated to permanent deletion',async()=>{
   for (const fail of [true,false]){
     const f=attachmentFixture();let calls=0;
-    f.vault.adapter.remove=async()=>{calls++;if(fail)throw Error('Unknown outcome')};
-    await f.start(true,'delete');await f.importer.restore();await f.drain();
-    assert.equal(calls,1);assert.equal(f.trash.length,0);
-    assert(f.notices.some(s=>s.includes('Permanent deletion was not confirmed')));
+    f.vault.adapter.trashLocal=async()=>{calls++;if(fail)throw Error('Unknown outcome')};
+    await f.start(true,'trash');await f.importer.restore();await f.drain();
+    assert.equal(calls,1);assert.equal(f.deleted.length,0);
+    assert(f.notices.some(s=>s.includes('Could not confirm the original is in vault trash')));
     assert(!f.notices.some(s=>s.includes('Originals permanently deleted')));
   }
 });

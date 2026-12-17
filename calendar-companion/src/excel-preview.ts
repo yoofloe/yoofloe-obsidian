@@ -1,19 +1,21 @@
 import type { ExcelJob, ExcelResult } from "./excel-tables";
 import { ExcelFailure, excelHint, isExcelCode, workbookLimit, type ExcelCode, type ExcelIssue } from "./excel-failure";
+import { paginateTables, type TablePage } from "./excel-pages";
 import { literal } from "./eml-text";
 
 declare const __EXCEL_WORKER__: string;
 const encoder = new TextEncoder();
 const size = (text: string) => encoder.encode(text).byteLength;
 export const MAX_FILES = 4;
-const MAX_BYTES = 384 * 1024;
+const MAX_INLINE = 512 * 1024;
+const MAX_OUTPUT = 16 * 1024 * 1024;
 export const NO_TABLES = "\n_No preview available for spreadsheet attachments. Check the original workbook._\n";
 export const PENDING_TITLE = "Pending Excel table";
 export function pendingTable(path: string): string {
   return "### " + PENDING_TITLE + "\n\n" + path.split("/").at(-1) + " · Preview unavailable.\n\n";
 }
 export type Workbook = { label: string; path: string; data: ArrayBuffer | (() => Promise<ArrayBuffer>); size?: number };
-type Preview = ExcelResult & { rendered: string[]; issues: ExcelIssue[] };
+type Preview = ExcelResult & { rendered: string[]; issues: ExcelIssue[]; pages: TablePage[] };
 type Outcome = { value?: ExcelResult; code?: ExcelCode };
 
 function reference(path: string): string {
@@ -85,7 +87,7 @@ async function convert(file: Workbook, budget: number, current: () => boolean, d
     if (!data?.byteLength) return { code: "unreadable" };
     if (data.byteLength > cap) return { code: "size" };
     const ext = /\.xlsb$/i.test(file.path) ? "xlsb" : /\.xls$/i.test(file.path) ? "xls" : "xlsx";
-    const timeout = Math.min(manual ? 25000 : 12000, deadline - Date.now());
+    const timeout = Math.min(manual ? 45000 : 30000, deadline - Date.now());
     if (timeout <= 0) return { code: "timeout" };
     return await preview({ data, ext, budget }, current, timeout);
   } catch (error) { return { code: error instanceof ExcelFailure ? error.code : "unreadable" }; }
@@ -93,10 +95,10 @@ async function convert(file: Workbook, budget: number, current: () => boolean, d
 
 export async function excelPreview(files: Workbook[], expected: number, budget: number, current: () => boolean,
   mode: "import" | "append" | "retry" = "import", progress?: (index: number, total: number) => void,
-  batchSize = MAX_FILES): Promise<Preview> {
+  batchSize = MAX_FILES, pageRoot?: string): Promise<Preview> {
   const sheets = files.filter(f => /\.xls[xbm]?$/i.test(f.path)).slice(0, 80);
   const title = mode === "retry" ? "\n" : "\n## Excel tables\n\nStored values · Expand a sheet to see the original row numbers and column letters.\n\n";
-  const footer = "_Partial preview. See the original workbook for omitted data._\n";
+  const pages: TablePage[] = [];
   const rendered: string[] = [], issues: ExcelIssue[] = [];
   const empty = (): Preview => {
     let markdown = mode === "import" && size(NO_TABLES) <= budget ? NO_TABLES : "";
@@ -105,38 +107,50 @@ export async function excelPreview(files: Workbook[], expected: number, budget: 
       if (size(markdown) + size(row) > budget) break;
       markdown += row;
     }
-    return { markdown, partial: true, rendered: [], issues };
+    return { markdown, partial: true, rendered: [], issues, pages: [] };
   };
   if (expected > sheets.length) issues.push({ path: "", code: "extraction" });
   // Reserve space for pending markers before allocating bytes to tables, so deferred files remain retryable.
   const reserve = mode === "retry" ? 0 : sheets.reduce((sum, f) =>
     sum + size(pendingTable(f.path)) + 280, 0);
-  let remaining = Math.min(MAX_BYTES, budget) - size(title + footer) - reserve - size(excelHint("reduced") + "\n\n") * Math.min(sheets.length, MAX_FILES);
+  let remaining = Math.min(MAX_INLINE, budget) - size(title) - reserve, outputBytes = MAX_OUTPUT;
   if (remaining < 512) { issues.push({ path: "", code: "budget" }); return empty(); }
-  const total = Math.min(batchSize, MAX_FILES, sheets.length), deadline = Date.now() + (mode === "import" ? 30000 : 60000);
+  const total = mode === "import" ? sheets.length : Math.min(batchSize, MAX_FILES, sheets.length);
+  const deadline = Date.now() + 60000;
   const output = [title];
-  let limited = expected > sheets.length;
   for (const [i, file] of sheets.entries()) {
     if (!current()) { issues.push({ path: file.path, code: "cancelled" }); return empty(); }
     const heading = "### " + literal(file.label.slice(0, 100)) + "\n\n";
     const limit = Math.floor(remaining / Math.max(1, total - i)) - size(heading);
     if (i < total) progress?.(i + 1, total);
-    const { value, code }: Outcome = i < total ? await convert(file, limit, current, deadline, mode !== "import") : { code: "limit" };
+    const { value, code }: Outcome = i < total ? await convert(file, outputBytes, current, deadline, mode !== "import") : { code: "limit" };
     if (code) issues.push({ path: file.path, code });
     if (!current() || code === "cancelled" || code === "changed") return empty();
-    if (!value) {
+    if (!value || value.partial || code) {
       if (mode !== "retry") output.push(pendingTable(file.path) + diagnostic(file.path, code ?? "parse") + "\n\n");
       continue;
     }
-    const content = heading + (code === "reduced" ? excelHint("reduced") + "\n\n" : "") + value.markdown;
+    const length = size(value.markdown);
+    outputBytes -= length;
+    let content = heading + value.markdown;
+    if (length > limit) {
+      const split = pageRoot === undefined ? null :
+        await paginateTables(pageRoot, file.path, file.label, value.markdown).catch(() => null);
+      if (!current()) { issues.push({ path: file.path, code: "cancelled" }); return empty(); }
+      if (!split || size(heading + split.index) > remaining || pages.length + split.pages.length > 160) {
+        issues.push({ path: file.path, code: "budget" });
+        if (mode !== "retry") output.push(pendingTable(file.path) + diagnostic(file.path, "budget") + "\n\n");
+        continue;
+      }
+      pages.push(...split.pages);
+      content = heading + split.index;
+    }
     output.push(content);
     remaining -= size(content);
     rendered.push(file.path);
-    limited ||= value.partial;
   }
   if (!rendered.length) return empty();
-  if (limited) output.push(footer);
   const markdown = output.join("");
-  if (size(markdown) > Math.min(MAX_BYTES, budget)) { issues.push({ path: "", code: "budget" }); return empty(); }
-  return { markdown, partial: limited || rendered.length < expected || issues.length > 0, rendered, issues };
+  if (size(markdown) > Math.min(MAX_INLINE, budget)) { issues.push({ path: "", code: "budget" }); return empty(); }
+  return { markdown, partial: rendered.length < expected || issues.length > 0, rendered, issues, pages };
 }
