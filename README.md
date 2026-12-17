@@ -1,9 +1,8 @@
 # Yoofloe
 
-Research, write and organize your Obsidian Markdown with your own OpenAI API key.
-Visit [www.yoofloe.com](https://www.yoofloe.com) for Yoofloe apps and support.
-Use one workspace from the sparkle ribbon, note header, note menu, or **Yoofloe: Open** command.
-Yoofloe Calendar and ChronoHUD are optional. Open Yoofloe on its own whenever you need it, including without an open note.
+Research, write, and organize notes with your OpenAI API key. Convert emails and Excel attachments to Markdown locally.
+
+Use **Yoofloe: Open** to get started. [Help and support](https://www.yoofloe.com)
 
 Requires Obsidian **1.11.5+**. The same implementation runs on desktop and mobile.
 The 0.7.0 release was verified in Windows Obsidian and on a physical Android phone;
