@@ -54,7 +54,9 @@ function setup() {
     constructor(folder,name){this.name=name;this.parent=folder;this.path=(folder.isRoot()?'':folder.path+'/')+name;
       this.stat={mtime:1,size:plain.byteLength};files.set(this.path,this);folder.children.push(this);}
   }
-  const sdk={TFile,TFolder,MarkdownView:class{},Notice:class{constructor(m){notices.push(m)}},FuzzySuggestModal:class{},Modal:class{}};
+  let notify;
+  const firstNotice=new Promise(resolve=>{notify=resolve});
+  const sdk={TFile,TFolder,MarkdownView:class{},Notice:class{constructor(m){notices.push(m);notify(m)}},FuzzySuggestModal:class{},Modal:class{}};
   const context={module:{exports:{}},exports:{},require:n=>{assert.equal(n,'obsidian');return sdk;},
     TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,Blob,ReadableStream,atob,btoa,URL,Date,crypto,
     window:{setTimeout:cb=>{timers.set(++ix,cb);return ix},clearTimeout:id=>timers.delete(id)}};
@@ -74,7 +76,7 @@ function setup() {
     }
     assert.fail('queue failed to drain');
   };
-  return {app,importer,root,folder,child,TFile,TFolder,files,writes,reads,notices,drain,enable:()=>importer.setFolder(folder),off:()=>importer.setFolder(null)};
+  return {app,importer,root,folder,child,TFile,TFolder,files,writes,reads,notices,firstNotice,drain,enable:()=>importer.setFolder(folder),off:()=>importer.setFolder(null)};
 }
 
 test('disabled by default, device-local catch-up, single-folder events and idempotent imports', async () => {
@@ -151,8 +153,10 @@ async function renameFixture() {
   await f.importer.renameFolder(file);
   assert(action);
   const apply=async()=>{
+    assert.equal(f.notices.length,0);
     action();
-    for(let i=0;i<20&&!f.notices.length;i++)await new Promise(r=>setImmediate(r));
+    // The async digest may take more than a fixed number of turns on a busy runner.
+    await f.firstNotice;
   };
   return {...f,folder,file,photo,apply,original:folder.path,originalText:text};
 }
