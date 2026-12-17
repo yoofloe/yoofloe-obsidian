@@ -1,12 +1,17 @@
 import { FuzzySuggestModal, Modal, Notice, Setting, TFile, TFolder, type App, type TAbstractFile } from "obsidian";
 import { validTaskPath, type TaskPolicy } from "./agent-policy";
 import { VaultFolderPicker } from "./folder-picker";
-import { EmailFiles, mailAssetFolder } from "./eml-files";
+import { EmailFiles, type PartialMailFolder } from "./eml-files";
+import { planEmailRename } from "./eml-rename";
 
 const KEY = "yoofloe-email-folder-v1";
 const TRASH = "verified-vault-trash";
-type MailOptions = { files: boolean; trash: boolean };
-const textOnly = (): MailOptions => ({ files: false, trash: false });
+const DELETE = "verified-permanent-delete-v1";
+type Cleanup = "keep" | "trash" | "delete";
+type MailOptions = { files: boolean; cleanup: Cleanup };
+const textOnly = (): MailOptions => ({ files: false, cleanup: "keep" });
+const savedMode = (mode: Cleanup) => mode === "delete" ? DELETE : mode === "trash" ? TRASH : "keep";
+const readMode = (mode: unknown): Cleanup => mode === DELETE ? "delete" : mode === TRASH ? "trash" : "keep";
 const MAX_BYTES = 25 * 1024 * 1024;
 const READY_MS = 3500;
 const isEmail = (file: TAbstractFile): file is TFile => file instanceof TFile && /\.eml$/i.test(file.name);
@@ -30,6 +35,8 @@ export class EmailImporter {
   private readonly vault;
   private readonly policy: TaskPolicy;
   private folder: TFolder | null = null;
+  private folderCreated: number | null = null;
+  private readonly pending = new Map<string, PartialMailFolder>();
   private options = textOnly();
   private revision = 0;
   private queued = new Map<TFile, number>();
@@ -39,6 +46,7 @@ export class EmailImporter {
   private failed = 0;
   private created = 0;
   private trashed = 0;
+  private deleted = 0;
   private retained = 0;
   private closed = false;
 
@@ -72,7 +80,7 @@ export class EmailImporter {
       if (!this.live || revision !== this.revision) return;
       if (folder && folderPath(folder) === path && this.validFolder(folder) && created === saved.created) {
         const files = "files" in saved && saved.files === true;
-        this.watch(folder, { files, trash: files && "cleanup" in saved && saved.cleanup === TRASH });
+        this.watch(folder, { files, cleanup: files && "cleanup" in saved ? readMode(saved.cleanup) : "keep" }, created);
       }
       else {
         await this.setFolder(null);
@@ -82,35 +90,47 @@ export class EmailImporter {
   }
   private async setFolder(folder: TFolder | null, settings: MailOptions = textOnly()): Promise<void> {
     if (!this.live || folder && !this.validFolder(folder)) return;
-    const path = folder && folderPath(folder), revision = ++this.revision;
+    // Revoke the old policy and queued work before the first async storage operation.
+    this.watch(null);
+    const path = folder && folderPath(folder), revision = this.revision;
     const created = folder ? await this.createdAt(folder) : null;
     if (!this.live || revision !== this.revision || folder && (folderPath(folder) !== path || !this.validFolder(folder))) return;
     const files = settings.files === true;
-    const trash = files && settings.trash === true;
-    const value = folder && created !== null ? { path, created, files, cleanup: trash ? TRASH : "keep" } : null;
+    const cleanup = files && (settings.cleanup === "trash" || settings.cleanup === "delete") ? settings.cleanup : "keep";
+    const value = folder && created !== null ? { path, created, files, cleanup: savedMode(cleanup) } : null;
     try {
       this.app.saveLocalStorage(KEY, value);
       if (JSON.stringify(this.app.loadLocalStorage(KEY) ?? null) !== JSON.stringify(value)) throw Error();
     } catch {
-      if (!folder) this.watch(null);
-      new Notice("Could not save this device’s email setting. Check local storage before restarting.");
+      this.watch(null);
+      try { this.app.saveLocalStorage(KEY, null); } catch { /* The warning below covers persistent storage. */ }
+      new Notice("Email watching stopped. The new setting could not be saved. Check local storage before restarting.");
       return;
     }
-    this.watch(folder, { files, trash });
+    this.watch(folder, { files, cleanup }, created);
     if (folder && !value) {
       new Notice("Folder creation time unavailable. Automatic email notes are on for this session only.");
       return;
     }
     new Notice(folder ? "Automatic email notes enabled on this device." : "Automatic email notes turned off.");
   }
-  private watch(folder: TFolder | null, options = textOnly()): void {
+  private cleanupAllowed(mode: Cleanup): boolean {
+    if (!this.folder || !this.options.files || this.options.cleanup !== mode || mode === "keep") return false;
+    const saved: unknown = this.app.loadLocalStorage(KEY);
+    if (this.folderCreated === null) return saved == null;
+    return !!saved && typeof saved === "object" && "path" in saved && saved.path === folderPath(this.folder) &&
+      "created" in saved && saved.created === this.folderCreated && "files" in saved && saved.files === true &&
+      "cleanup" in saved && saved.cleanup === savedMode(mode);
+  }
+  private watch(folder: TFolder | null, options = textOnly(), created: number | null = null): void {
     this.revision++;
     this.folder = folder;
+    this.folderCreated = created;
     this.options = options;
     window.clearTimeout(this.timer);
     this.timer = undefined;
     this.queued.clear();
-    this.created = this.failed = this.trashed = this.retained = 0;
+    this.created = this.failed = this.trashed = this.deleted = this.retained = 0;
     if (folder) for (const file of folder.children) this.changed(file);
   }
   changed(file: TAbstractFile): void {
@@ -131,9 +151,10 @@ export class EmailImporter {
     if (!next) {
       if (this.created || this.failed) new Notice(`Email notes created · ${this.created}` +
         (this.trashed ? ` · Originals in vault trash · ${this.trashed}` : "") +
+        (this.deleted ? ` · Originals permanently deleted · ${this.deleted}` : "") +
         (this.retained ? ` · Check ${this.retained} original(s) for skipped files or incomplete verification.` : "") +
         (this.failed ? `. Could not import ${this.failed}. Choose Convert email to Markdown to retry individually.` : ""));
-      this.created = this.failed = this.trashed = this.retained = 0;
+      this.created = this.failed = this.trashed = this.deleted = this.retained = 0;
       return;
     }
     const [file, due] = next;
@@ -154,7 +175,7 @@ export class EmailImporter {
 
   private async convert(file: TFile, manual: boolean, to = destination(file), files = this.options.files): Promise<"failed" | "skipped" | "created"> {
     const path = file.path, revision = this.revision;
-    const trash = !manual && files && this.options.trash;
+    const cleanup = !manual && files ? this.options.cleanup : "keep";
     const { mtime, size } = file.stat;
     const current = () => this.valid(file) && file.path === path && file.stat.mtime === mtime && file.stat.size === size &&
       (manual || revision === this.revision && !!this.folder && this.validFolder(this.folder) &&
@@ -184,8 +205,8 @@ export class EmailImporter {
       if (!current()) return problem("The email changed. Choose it again.");
       const bytes = await this.vault.readBinary(file);
       if (!current() || bytes.byteLength !== size) return problem("Wait for the email to finish copying and try again.");
-      const dir = files ? await mailAssetFolder(path, bytes) : "";
-      const result = files ? await emailPackage(bytes, dir, trash) : null;
+      const output = new EmailFiles(this.vault, current, this.pending);
+      const result = files ? await emailPackage(bytes, subject => output.directory(path, subject, bytes), cleanup !== "keep") : null;
       const markdown = result?.markdown ?? await emailMarkdown(bytes);
       if (!current()) return problem("The email changed. Choose it again.");
       const after = await this.vault.adapter.stat(path);
@@ -193,21 +214,27 @@ export class EmailImporter {
         return problem("The file is still changing. Wait for the copy to finish.");
       if (await exists()) return conflict();
       if (!current()) return problem("The email changed. Choose it again.");
-      const output = new EmailFiles(this.vault, current);
       if (result?.assets.length) {
-        await output.save(dir, result.assets);
+        await output.save(result.directory, result.assets);
         if (await exists()) return conflict();
         output.assertReady();
       }
       const note = await this.vault.create(to, markdown);
-      if (result && trash && result.canTrash && !result.skipped && current()) {
+      output.committed();
+      if (result && cleanup !== "keep" && result.canTrash && !result.skipped && current()) {
         try {
-          await output.trashAfterVerification(file, bytes, note, to, markdown, result.assets);
-          if (revision === this.revision) this.trashed++;
+          await output.cleanupAfterVerification(file, bytes, note, to, markdown, result.assets, cleanup,
+            () => this.cleanupAllowed(cleanup));
+          if (revision === this.revision) {
+            if (cleanup === "delete") this.deleted++;
+            else this.trashed++;
+          }
         } catch {
-          if (this.live) new Notice("Note saved. Could not confirm the original is in vault trash. Check the email and its files.");
+          if (this.live) new Notice(cleanup === "delete"
+            ? "Note saved. Permanent deletion was not confirmed. Check the original email. No retry was made."
+            : "Note saved. Could not confirm the original is in vault trash. Check the email and its files.");
         }
-      } else if (result && (result.skipped || trash && !result.canTrash)) {
+      } else if (result && (result.skipped || cleanup !== "keep" && !result.canTrash)) {
         if (manual) new Notice("Some content could not be extracted. Check the original email.");
         else if (revision === this.revision) this.retained++;
       }
@@ -221,7 +248,7 @@ export class EmailImporter {
     }
   }
 
-  private dialog(title: string, lines: string[], choices: [string, () => void][], controls?: (body: HTMLElement) => void): void {
+  private dialog(title: string, lines: string[], choices: [string, () => void][], controls?: (body: HTMLElement) => void, destructive = false): void {
     if (!this.live) return;
     this.modal?.close();
     const modal = this.modal = new Modal(this.app);
@@ -229,27 +256,45 @@ export class EmailImporter {
     for (const text of lines) modal.contentEl.createEl("p", { cls: "y-ai-note-path", text });
     controls?.(modal.contentEl);
     const row = modal.contentEl.createDiv({ cls: "modal-button-container" });
+    const cancel = row.createEl("button", { text: "Cancel", attr: { type: "button" } });
+    cancel.addEventListener("click", () => modal.close());
     for (const [label, run] of choices) {
       const button = row.createEl("button", { text: label, attr: { type: "button" } });
+      if (destructive) button.classList.add("mod-warning");
       button.addEventListener("click", () => { modal.close(); if (this.live) run(); }, { once: true });
     }
-    row.createEl("button", { text: "Cancel" }).addEventListener("click", () => modal.close());
+    if (!destructive) row.append(cancel);
     modal.open();
+    if (destructive) cancel.focus();
   }
   private fileOptions(body: HTMLElement, options: MailOptions, automatic: boolean): void {
-    let updateTrash: (() => void) | undefined;
+    let updateCleanup: (() => void) | undefined;
     new Setting(body).setName("Save attachments and inline images").setDesc("Sync the attachment folder and file types on both devices. Office files may require syncing all other types. Remote images are not loaded.")
       .addToggle(toggle => toggle.setValue(options.files).onChange(enabled => {
         options.files = enabled;
-        if (!enabled) options.trash = false;
-        updateTrash?.();
+        if (!enabled) options.cleanup = "keep";
+        updateCleanup?.();
       }));
-    if (automatic) new Setting(body).setName("Move originals to vault trash").setDesc("Automatic imports only. Local verification cannot confirm sync to another device.")
-      .addToggle(toggle => {
-        updateTrash = () => { toggle.setDisabled(!options.files).setValue(options.trash); };
-        updateTrash();
-        toggle.onChange(enabled => { options.trash = enabled && options.files; });
+    if (automatic) {
+      body.addClass("y-ai-email-options");
+      const setting = new Setting(body).setName("After automatic import");
+      setting.settingEl.addClass("y-ai-email-cleanup");
+      setting.addDropdown(select => {
+        select.addOptions({ keep: "Keep original", trash: "Move to vault trash", delete: "Delete permanently" });
+        select.selectEl.setAttribute("aria-label", "After automatic import");
+        updateCleanup = () => {
+          select.setDisabled(!options.files).setValue(options.cleanup);
+          setting.setDesc(!options.files ? "Enable attachment saving to choose how to handle originals." :
+            options.cleanup === "delete" ? "Permanent deletion skips trash and cannot be undone. Sync is not verified." :
+            options.cleanup === "trash" ? "Verified originals move to the vault’s .trash folder." : "The original .eml stays beside the note.");
+        };
+        updateCleanup();
+        select.onChange(value => {
+          options.cleanup = options.files && (value === "trash" || value === "delete") ? value : "keep";
+          updateCleanup?.();
+        });
       });
+    }
   }
   pick(): void {
     const files = this.vault.getFiles().filter(file => isEmail(file) && this.valid(file));
@@ -257,10 +302,28 @@ export class EmailImporter {
     this.modal = new EmailPicker(this.app, files, file => this.confirmFile(file));
     this.modal.open();
   }
+  async renameFolder(file: TFile): Promise<void> {
+    if (!this.live || !validTaskPath(this.policy, file.path)) return;
+    const plan = await planEmailRename(this.app, file, () => this.live).catch(() => null);
+    if (!this.live) return;
+    if (!plan) {
+      new Notice("Check that the note is saved, all attachments have synced and no other note uses the folder.");
+      return;
+    }
+    this.dialog("Rename email attachment folder?", [plan.from, "→ " + plan.to,
+      `Update links to ${plan.count} file(s) in “${file.path}”. The original email is unchanged.`],
+    [["Rename and update links", () => {
+      void plan.apply().catch(() => "review").then(status => {
+        if (this.live) new Notice(status === "ok" ? "Folder and links updated." :
+          status === "stale" ? "The note or folder changed. Check the files and try again." :
+            `Could not verify the rename. Check the note links and both locations: ${plan.from} → ${plan.to}`);
+      });
+    }]]);
+  }
   confirmFile(file: TFile): void {
     if (!this.valid(file)) { new Notice("Choose an email in a regular vault folder."); return; }
     const path = file.path, { size, mtime } = file.stat;
-    const options = { files: true, trash: false };
+    const options: MailOptions = { files: true, cleanup: "keep" };
     const existing = this.vault.getAbstractFileByPath(destination(file));
     const to = existing ? path.slice(0, -4) + " (email copy).md" : destination(file);
     this.dialog("Convert email to Markdown", [to, existing ? "The original note is kept. Create a separate copy with the selected options." :
@@ -276,7 +339,7 @@ export class EmailImporter {
     if (folder) {
       if (!this.validFolder(folder)) { new Notice("Choose a regular vault folder."); return; }
       const path = folderPath(folder), revision = this.revision, editing = folder === this.folder;
-      const options = editing ? { ...this.options } : { files: true, trash: false };
+      const options: MailOptions = editing ? { ...this.options } : { files: true, cleanup: "keep" };
       const apply = () => {
         if (revision !== this.revision || folderPath(folder) !== path || !this.validFolder(folder)) { new Notice("The folder changed. Choose it again."); return; }
         void this.setFolder(folder, options);
@@ -285,7 +348,14 @@ export class EmailImporter {
         "Convert existing and new .eml files in this folder only, without AI. Notes and saved files may sync. Existing notes are never replaced.",
         ...(editing ? [] : ["This replaces the previous folder on this device."])],
       [[editing ? "Save changes" : "Enable on this device", () => {
-        if (!options.trash || editing && this.options.trash) { apply(); return; }
+        if (options.cleanup === "keep" || editing && this.options.cleanup === options.cleanup) { apply(); return; }
+        if (options.cleanup === "delete") {
+          this.dialog("Permanently delete original emails?", [folderLabel(folder),
+            "After verification, each automatically converted .eml in this folder will be deleted immediately without using trash. This includes existing emails without notes.",
+            "This cannot be undone. A synced deletion may affect other devices. Local files are checked, but sync is not verified. Keep a separate backup."],
+          [["Enable permanent deletion", apply]], undefined, true);
+          return;
+        }
         this.dialog("Move original emails to trash?", [folderLabel(folder),
           "After a successful automatic import, the original .eml goes to the vault’s .trash folder. This also applies to existing emails without notes.",
           "Only local copies are verified. Moving a synced original may remove it on other devices. Keep an independent backup."],
@@ -306,8 +376,9 @@ export class EmailImporter {
       choices.push(["Turn off", () => { void this.setFolder(null); }]);
     }
     this.dialog("Automatic email notes", [this.folder ? "On · " + folderLabel(this.folder) : "Off on this device",
-      this.folder ? (this.options.files ? "Attachments on" : "Text only") + (this.options.trash ? " · Originals go to vault trash" : " · Originals kept") :
+      this.folder ? (this.options.files ? "Attachments on" : "Text only") + (this.options.cleanup === "delete" ?
+        " · Originals deleted permanently" : this.options.cleanup === "trash" ? " · Originals go to vault trash" : " · Originals kept") :
         "Choose the folder where you save .eml files on this device. Other devices can read the synced Markdown notes."], choices);
   }
-  dispose(): void { this.closed = true; this.watch(null); this.modal?.close(); this.modal = undefined; }
+  dispose(): void { this.closed = true; this.watch(null); this.pending.clear(); this.modal?.close(); this.modal = undefined; }
 }

@@ -33,6 +33,7 @@ import { attachmentStore, MAX_ATTACHMENT_BYTES } from "./attachments";
 import { boundedOpenAiDownload, providerFiles } from "./provider-files";
 import { WorkspaceNotePicker } from "./note-picker";
 import { EmailImporter } from "./eml-import";
+import { hasLegacyEmailFolder } from "./eml-rename";
 
 const STORE_URL = "https://play.google.com/store/apps/details?id=com.yoofloe.calendar";
 /** Plugin ID, local secret binding and the Calendar v2/v3 callback stay stable. No startup network requests. */
@@ -85,6 +86,8 @@ export default class YoofloeAiPlugin extends Plugin {
       this.registerEvent(this.app.workspace.on("file-menu", (menu, file, _source, leaf) => {
         if (file instanceof TFile && file.extension.toLowerCase() === "eml")
           menu.addItem(item => item.setTitle("Convert email to Markdown").setIcon("mail").onClick(() => email.confirmFile(file)));
+        if (file instanceof TFile && file.extension.toLowerCase() === "md" && hasLegacyEmailFolder(this.app, file))
+          menu.addItem(item => item.setTitle("Rename email attachment folder").setIcon("folder-pen").onClick(() => void email.renameFolder(file)));
         if (file instanceof TFolder)
           menu.addItem(item => item.setTitle("Automatic email notes").setIcon("folder-input").onClick(() => email.configure(file)));
         const view = leaf?.view; if (view instanceof MarkdownView && view.file === file) menu.addItem(item => item.setTitle("Yoofloe").setIcon("sparkles").onClick(() => this.openWorkspace(view)));

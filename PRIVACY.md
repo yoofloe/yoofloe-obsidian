@@ -12,12 +12,15 @@ Disable it under **Automatic email notes**. Turning it off leaves originals and 
 The converter does not use a model, fetch external images, execute attachments or transmit the email.
 It decodes the message locally and creates a normal Markdown note in the same folder. The note may contain
 names, addresses, private message history and attachment filenames. With file export selected, supported
-images and documents are also saved in an **Email files** subfolder. Review these settings before enabling
+images and documents are also saved in an **Email files** subfolder. New folder names can reveal the
+email subject to anyone with access to filenames or sync metadata. Review these settings before enabling
 conversion in a shared vault. The note and files follow your vault's sync, sharing, backup, search and subsequent AI access settings.
 
-Automatic cleanup is a separate device-local choice, off by default. It moves the original email to the
-vault's local `.trash` after verifying the local export. It does not check remote sync. If the original is
-synced, moving it may also remove it from other devices. Manual imports always keep the original.
+Automatic cleanup is a separate device-local choice, off by default. After verification, the selected option
+moves the original to the vault's local `.trash` or permanently deletes it without using trash.
+Permanent deletion requires explicit confirmation, including for previously saved emails without notes.
+This only verifies local files. It cannot confirm sync, and a synced deletion may propagate to other devices.
+Manual imports always keep the original. Keeping a separate backup is recommended.
 
 ## Note tools
 

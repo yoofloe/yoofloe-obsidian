@@ -53,7 +53,7 @@ function setup() {
     constructor(folder,name){this.name=name;this.parent=folder;this.path=(folder.isRoot()?'':folder.path+'/')+name;
       this.stat={mtime:1,size:plain.byteLength};files.set(this.path,this);folder.children.push(this);}
   }
-  const sdk={TFile,TFolder,Notice:class{constructor(m){notices.push(m)}},FuzzySuggestModal:class{},Modal:class{}};
+  const sdk={TFile,TFolder,MarkdownView:class{},Notice:class{constructor(m){notices.push(m)}},FuzzySuggestModal:class{},Modal:class{}};
   const context={module:{exports:{}},exports:{},require:n=>{assert.equal(n,'obsidian');return sdk;},
     TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,Blob,ReadableStream,atob,btoa,URL,Date,crypto,
     window:{setTimeout:cb=>{timers.set(++ix,cb);return ix},clearTimeout:id=>timers.delete(id)}};
@@ -93,14 +93,14 @@ test('disabled by default, device-local catch-up, single-folder events and idemp
   assert.equal(f.files.get(first.path),first);
 });
 
-function attachmentFixture(mime='text/plain', name='report.txt') {
+function attachmentFixture(mime='text/plain', name='report.txt', subject='Local test') {
   const f=setup(), vault=f.app.vault;
-  const content=raw('Subject: Local test\nContent-Type: multipart/mixed; boundary=example\n\n'+
+  const content=raw('Subject: '+subject+'\nContent-Type: multipart/mixed; boundary=example\n\n'+
     '--example\nContent-Type: text/plain\n\nBody\n--example\nContent-Type: '+mime+'\nContent-Disposition: attachment; filename="'+name+'"\n'+
     'Content-Transfer-Encoding: base64\n\n'+encoded('Attachment data')+'\n--example--\n');
   const original = new f.TFile(f.folder,'New.eml');
   original.stat.size=content.byteLength;
-  const disk=new Map([[original.path,content]]), bin=[], trash=[];
+  const disk=new Map([[original.path,content]]), bin=[], trash=[],deleted=[];
   vault.getFolderByPath=path=>f.files.get(path) instanceof f.TFolder?f.files.get(path):null;
   vault.createFolder=async path=>new f.TFolder(path);
   vault.readBinary=async file=>disk.get(file.path).slice(0);
@@ -115,10 +115,190 @@ function attachmentFixture(mime='text/plain', name='report.txt') {
     assert.equal(f.files.get(path),original);assert.equal(f.writes.length,1);
     trash.push(path);f.files.delete(path);
   };
+  vault.adapter.remove=async path=>{
+    assert.equal(f.files.get(path),original);assert.equal(f.writes.length,1);
+    deleted.push(path);f.files.delete(path);
+  };
   const rawExact=text=>new TextEncoder().encode(text).buffer;
-  const start=async(files=true,remove=true)=>{await f.importer.setFolder(f.folder,{files,trash:remove});await f.drain()};
-  return {...f,vault,bin,trash,original,disk,start};
+  const start=async(files=true,remove=true)=>{
+    const cleanup=typeof remove==='string'?remove:remove?'trash':'keep';
+    await f.importer.setFolder(f.folder,{files,cleanup});await f.drain();
+  };
+  return {...f,vault,bin,trash,deleted,original,disk,start};
 }
+
+async function renameFixture() {
+  const f=setup(), vault=f.app.vault;
+  const parent=new f.TFolder('Inbox/Email files');
+  const folder=new f.TFolder(parent.path+'/01abcdef1234567801abcdef');
+  const photo=new f.TFile(folder,'001-pic.png'),file=new f.TFile(f.folder,'Old.md');
+  const link='![['+photo.path+']]';
+  const text='# RE: Sales &#38; orders\n\n## Message\n\n'+link+' hello '+link+'\n';
+  file.text=text;
+  f.app.workspace={getLeavesOfType:()=>[]};
+  f.app.metadataCache={resolvedLinks:{[file.path]:{[photo.path]:2}}};
+  vault.read=async note=>note.text;
+  vault.rename=async (dir,to)=>{
+    assert.equal(dir,folder);
+    assert(!f.files.has(to));
+    f.files.delete(dir.path);dir.path=to;f.files.set(to,dir);
+    f.files.delete(photo.path);photo.path=to+'/'+photo.name;f.files.set(photo.path,photo);
+  };
+  vault.process=async(note,mutate)=>note.text=mutate(note.text);
+  let action;
+  f.importer.dialog=(_title,_lines,choices)=>{action=choices[0][1]};
+  await f.importer.renameFolder(file);
+  assert(action);
+  const apply=async()=>{
+    action();
+    for(let i=0;i<20&&!f.notices.length;i++)await new Promise(r=>setImmediate(r));
+  };
+  return {...f,folder,file,photo,apply,original:folder.path,originalText:text};
+}
+
+test('legacy rename updates all local embeds only after confirmation and preserves the message',async()=>{
+  const f=await renameFixture();
+  assert.equal(f.file.text,f.originalText);
+  await f.apply();
+  const target='Inbox/Email files/RE_ Sales & orders';
+  assert.equal(f.folder.path,target);
+  assert.equal(f.file.text,f.originalText.replaceAll(f.original,target));
+  assert.equal(f.files.get(target+'/001-pic.png'),f.photo);
+  assert.equal(f.notices[0],'Folder and links updated.');
+});
+
+test('legacy rename rejects stale, shared and conflicting targets and compensates on failed note write',async()=>{
+  for(const reason of ['edited','shared','late conflict','storage','extra file','edit during rename']){
+    const f=await renameFixture();
+    if(reason==='edited')f.file.text+='user edit';
+    if(reason==='shared')f.app.metadataCache.resolvedLinks['other.md']={[f.photo.path]:1};
+    if(reason==='late conflict')new f.TFolder('Inbox/Email files/RE_ Sales & orders');
+    if(reason==='storage')f.app.vault.process=async()=>{throw Error('Storage unavailable')};
+    if(reason==='extra file')new f.TFile(f.folder,'different.png');
+    if(reason==='edit during rename'){
+      const rename=f.app.vault.rename;
+      f.app.vault.rename=async(dir,to)=>{
+        await rename(dir,to);
+        if(to!==f.original)f.file.text+='concurrent edit';
+      };
+    }
+    const text=f.file.text+(reason==='edit during rename'?'concurrent edit':'');
+    await f.apply();
+    assert.equal(f.folder.path,f.original, reason);
+    assert.equal(f.file.text,text, reason);
+  }
+});
+
+test('email attachments use the decoded subject in one portable folder and link directly to it', async()=>{
+  const example='RE: 출하 일정 / Łódź';
+  const f=attachmentFixture('text/plain','report.txt','=?UTF-8?B?'+encoded(example)+'?=');
+  await f.start(true,'keep');
+  assert.equal(f.bin.length,1);
+  assert.equal(f.bin[0],'Inbox/Email files/RE_ 출하 일정 _ Łódź/001-report.txt');
+  assert(f.writes[0].text.includes('[['+f.bin[0]+']]'));
+  for (const [subject,expected] of [['','New'],['...','New'],['CON','_CON'],['NUL.log','_NUL.log']]) {
+    const g=attachmentFixture('text/plain','report.txt',subject);
+    await g.start(true,'keep');
+    assert.equal(g.bin[0].split('/')[2],expected);
+  }
+  const g=attachmentFixture('text/plain','report.txt','../#bad:[test]|`%?*'+ '가'.repeat(200));
+  await g.start(true,'keep');
+  assert.equal(g.bin[0].split('/').length,4);
+  const chosen=g.bin[0].split('/')[2];
+  assert(!chosen.startsWith('.') && Buffer.byteLength(chosen)<=160);
+  assert.doesNotMatch(chosen,/[#%*?|[\]:\x60]/);
+});
+
+test('existing folders, files and concurrent names are skipped when selecting a title',async()=>{
+  const f=attachmentFixture();
+  const parent=new f.TFolder('Inbox/Email files');
+  parent.children.push({name:'LOCAL TEST'});
+  const old=new f.TFolder('Inbox/Email files/Local test (2)');
+  new f.TFile(parent,'Local test (3)');
+  const exists=f.vault.adapter.exists;
+  f.vault.adapter.exists=async p=>p.endsWith('Local test (4)') || exists(p);
+  await f.start(true,'keep');
+  assert.equal(f.bin[0],'Inbox/Email files/Local test (5)/001-report.txt');
+  assert.equal(f.files.get(old.path),old);
+});
+
+test('permanent cleanup targets only a verified automatic source and preserves manual and blocked originals',async()=>{
+  const f=attachmentFixture();
+  await f.start(true,'delete');
+  assert.deepEqual(f.deleted,['Inbox/New.eml']);
+  assert.equal(f.trash.length,0);
+  assert(f.files.has('Inbox/New.md') && f.files.has(f.bin[0]));
+  assert.equal(f.app.loadLocalStorage().cleanup,'verified-permanent-delete-v1');
+  const g=attachmentFixture();
+  new g.TFile(g.folder,'New.md');await g.start(true,'delete');
+  assert.equal(g.deleted.length,0);
+  g.app.workspace={getLeaf:()=>({openFile:async()=>{}})};
+  await g.importer.convert(g.original,true,'Inbox/New (email copy).md',true);
+  assert.equal(g.deleted.length,0);assert.equal(g.trash.length,0);
+  const blocked=attachmentFixture('application/octet-stream','unsafe.exe');
+  await blocked.start(true,'delete');
+  assert.equal(blocked.deleted.length,0);
+  const text=attachmentFixture();
+  await text.start(false,'delete');
+  assert.equal(text.app.loadLocalStorage().cleanup,'keep');assert.equal(text.deleted.length,0);
+});
+
+test('legacy trash, unknown and absent cleanup values never promote to permanent deletion',async()=>{
+  for(const cleanup of ['verified-vault-trash','keep','delete',undefined,true,'verified-permanent-delete-v1']){
+    const f=attachmentFixture();
+    f.app.saveLocalStorage('',{files:true,cleanup,path:'Inbox',created:1});
+    await f.importer.restore();await f.drain();
+    assert.equal(f.deleted.length,Number(cleanup==='verified-permanent-delete-v1'));
+    assert.equal(f.trash.length,Number(cleanup==='verified-vault-trash'));
+  }
+});
+
+test('revocation, unreadable settings or a failed downgrade cannot silently delete originals',async()=>{
+  for(const change of ['downgrade','unreadable','failed save']){
+    const f=attachmentFixture(), create=f.vault.create;
+    f.vault.create=async(p,s)=>{
+      const note=await create(p,s);
+      if(change==='downgrade')f.app.saveLocalStorage('',{...f.app.loadLocalStorage(),cleanup:'keep'});
+      if(change==='unreadable')f.app.loadLocalStorage=()=>{throw Error('Storage unavailable')};
+      if(change==='failed save'){
+        f.app.saveLocalStorage=()=>{throw Error('Storage unavailable')};
+        await f.importer.setFolder(f.folder,{files:true,cleanup:'keep'});
+        assert.equal(f.importer.folder,null);
+      }
+      return note;
+    };
+    await f.start(true,'delete');
+    assert.equal(f.deleted.length,0);assert.equal(f.trash.length,0);assert(f.files.has(f.original.path));
+  }
+});
+
+test('switching from permanent to keep stops already queued imports before waiting for folder metadata',async()=>{
+  const f=attachmentFixture();
+  await f.importer.setFolder(f.folder,{files:true,cleanup:'delete'});
+  const stat=f.vault.adapter.stat;
+  let release;
+  f.vault.adapter.stat=path=>path==='Inbox'?new Promise(resolve=>{release=resolve}):stat(path);
+  const saving=f.importer.setFolder(f.folder,{files:true,cleanup:'keep'});
+  await f.drain();
+  assert.equal(f.writes.length,0);
+  assert.equal(f.deleted.length,0);
+  release({type:'folder',ctime:1});
+  await saving;await f.drain();
+  assert.equal(f.writes.length,1);
+  assert.equal(f.deleted.length,0);
+  assert(f.files.has(f.original.path));
+});
+
+test('an unconfirmed delete is never retried or downgraded to trash',async()=>{
+  for (const fail of [true,false]){
+    const f=attachmentFixture();let calls=0;
+    f.vault.adapter.remove=async()=>{calls++;if(fail)throw Error('Unknown outcome')};
+    await f.start(true,'delete');await f.importer.restore();await f.drain();
+    assert.equal(calls,1);assert.equal(f.trash.length,0);
+    assert(f.notices.some(s=>s.includes('Permanent deletion was not confirmed')));
+    assert(!f.notices.some(s=>s.includes('Originals permanently deleted')));
+  }
+});
 
 test('only an opted-in automatic import can trash a source after exact local readback',async()=>{
   for(const [files,trash] of [[false,false],[false,true],[true,false],[true,true]]) {
@@ -149,7 +329,7 @@ test('existing notes, manual copies, blocked attachments and unsuccessful writes
 });
 
 test('corrupt binary, corrupt note, changed source, revoked settings or replacing a file stop cleanup',async()=>{
-  for(const change of ['binary','note','source','revoke','replace']){
+  for(const mode of ['trash','delete'])for(const change of ['binary','note','source','revoke','replace']){
     const f=attachmentFixture();
     const create=f.vault.create;
     f.vault.create=async(path,text)=>{
@@ -159,7 +339,7 @@ test('corrupt binary, corrupt note, changed source, revoked settings or replacin
       else new Uint8Array(f.disk.get(change==='note'?path:change==='binary'?f.bin[0]:f.original.path))[0]^=1;
       return note;
     };
-    await f.start();assert.equal(f.trash.length,0,change);assert(f.files.has(f.original.path));
+    await f.start(true,mode);assert.equal(f.deleted.length,0,change);assert.equal(f.trash.length,0,change);assert(f.files.has(f.original.path));
   }
 });
 

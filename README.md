@@ -39,7 +39,13 @@ text-only on update. For a new folder or a single manual import, review the **Sa
 switch before confirming. To add files to a previously converted email, run **Convert email to Markdown**
 on its original. When the main note already exists, this creates a separate **(email copy)** note.
 
-- Files are stored beside the notes under **Email files** in a subfolder per message. Embedded images use local
+- Files are stored beside the notes under **Email files** in a subfolder named after the decoded email subject.
+  An empty subject falls back to the email filename. Unsupported path and link characters are replaced,
+  long names are shortened, and duplicate titles get a number such as **Meeting (2)**.
+  Existing folders stay where they are. For a note created with a 0.9.40 hash folder, right-click the
+  Markdown note and choose **Rename email attachment folder**. Review the new path and confirm to update
+  the folder and links. Wait for attachments to sync first. Shared or incomplete folders are skipped.
+  Embedded images use local
   references. Image and PDF attachments can be previewed in the note. Other supported files open via links
   and may need a compatible app. Only open attachments you trust. External images are never requested.
 - Include the folder and corresponding file types in sync on both devices. In Obsidian Sync check
@@ -48,11 +54,13 @@ on its original. When the main note already exists, this creates a separate **(e
 - Supported exports include PNG, JPEG, GIF, WebP, PDF, UTF-8 TXT, CSV, JSON, DOC, DOCX, XLS, XLSX, XLSB,
   PPT and PPTX. Up to 80 files, 20 MiB per file and 24 MiB combined. Unsupported or incomplete attachments
   stay in the original. File format checks cannot certify that an attachment is safe to open.
-- **Move originals to vault trash** is off by default and requires confirmation. It applies only to new
-  automatic conversions with file export enabled, including existing emails without notes. The original is
-  moved to the local vault's `.trash` after the saved note, exported files and source pass local checks.
-  Manual conversions, skipped files, conflicts and failed checks keep the original. Local checks cannot
-  confirm delivery to another device. Keep a separate backup if exact originals are important.
+- Under **Import options → After automatic import**, choose **Keep original** (default), **Move to vault trash**
+  or **Delete permanently**. Previous keep and trash choices stay in place on update. Changing to permanent
+  deletion requires a separate confirmation for this folder and device. It bypasses trash and cannot be undone.
+  It applies to future automatic conversions, including emails already in the folder without notes.
+- Both removal choices require attachment saving. The note, exported files and original are checked locally
+  before removal. Manual conversions, skipped files, conflicts and failed checks keep the original.
+  Local checks cannot confirm delivery to another device. Verify sync first and keep a separate backup.
 
 ## Note tools
 
