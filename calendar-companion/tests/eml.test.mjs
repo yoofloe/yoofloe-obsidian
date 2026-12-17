@@ -4,6 +4,7 @@ import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { emailMarkdown } from '../dist/eml.js';
+import { utils, write } from 'xlsx';
 
 const raw = s => new TextEncoder().encode(s.replace(/\n/g, '\r\n')).buffer;
 const encoded = text => Buffer.from(text).toString('base64');
@@ -311,6 +312,54 @@ test('only an opted-in automatic import can trash a source after exact local rea
       assert.equal(new TextDecoder().decode(f.disk.get(f.bin[0])),'Attachment data');
       assert(f.writes[0].text.includes('[['+f.bin[0]+']]'));
     }
+  }
+});
+
+test('existing folder choices stay off for Excel until selected, failed previews retain all originals',async()=>{
+  const f=attachmentFixture();
+  await f.start(true,'keep');
+  assert.equal(f.app.loadLocalStorage().excel,false);
+  const g=attachmentFixture('application/octet-stream','plan.xlsx');
+  const book=utils.book_new();
+  utils.book_append_sheet(book,utils.aoa_to_sheet([['Private cell'],[123]]),'Data');
+  const old=new TextDecoder().decode(g.disk.get(g.original.path));
+  const input=new TextEncoder().encode(old.replace(encoded('Attachment data'),write(book,{type:'base64',bookType:'xlsx'}))).buffer;
+  g.original.stat.size=input.byteLength;
+  g.disk.set(g.original.path,input);
+  // This VM has no Worker. The mail and workbook still save, and a partial preview blocks deletion.
+  await g.importer.setFolder(g.folder,{files:true,cleanup:'delete',excel:true});await g.drain();
+  assert.equal(g.app.loadLocalStorage().excel,true);
+  assert.equal(g.bin.length,1);assert.equal(g.writes.length,1);
+  assert.equal(g.deleted.length,0);assert.equal(g.trash.length,0);
+  assert(g.files.has(g.original.path));
+  assert.match(g.writes[0].text,/No preview available/);
+});
+
+test('adding Excel to a saved message requires a real local attachment and refuses changed notes and linked files',async()=>{
+  for(const reason of ['missing','updated','stale note','replaced','already previewed','not an import','cancelled']){
+    const f=attachmentFixture(), file=new f.TFile(f.folder,'Order.md');
+    const dir=new f.TFolder('Inbox/Email files/Order'), book=new f.TFile(dir,'001-plan.xlsx');
+    file.text='# Order\n\n## Message\n\nOriginal\n\n[['+book.path+']]\n';
+    if(reason==='already previewed')file.text+='\n## Excel tables\n';
+    if(reason==='not an import')file.text=file.text.replace('## Message','## Something else');
+    if(reason==='missing')f.files.delete(book.path);
+    let approve, reads=0, writes=0;
+    f.vault.read=async note=>note.text;
+    f.vault.readBinary=async()=>{reads++;return plain};
+    f.vault.process=async()=>{writes++;throw Error('unexpected write')};
+    f.app.workspace={getLeavesOfType:()=>[]};
+    f.importer.dialog=(_title,_lines,choices)=>{approve=choices[0][1]};
+    await f.importer.addExcel(file);
+    if (['missing','already previewed','not an import'].includes(reason)) assert.equal(approve,undefined);
+    else {
+      assert(approve);
+      if(reason==='updated')book.stat.mtime++;
+      if(reason==='stale note')file.text+='user edit';
+      if(reason==='replaced')new f.TFile(dir,'001-plan.xlsx');
+      if(reason!=='cancelled'){approve();await f.drain()}
+    }
+    assert.equal(reads,0);assert.equal(writes,0);
+    assert.equal(f.deleted.length,0);assert.equal(f.trash.length,0);
   }
 });
 

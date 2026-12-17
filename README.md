@@ -32,6 +32,28 @@ and readable body. Wide tables are split into numbered sections. HTML formatting
 and interactive links may differ. Existing notes are never updated or overwritten. Use a distinct filename for each message.
 The limits are 25 MiB per email and 2 MiB per generated note. Encrypted messages require a readable export.
 
+### Excel tables at the end of the email
+
+On the device that receives the original message, choose **Yoofloe: Automatic email notes → Import options**.
+Turn on **Excel tables in note** and save. This is a separate choice from saving attachments. Existing folders
+keep it off until you opt in. New folder confirmations and manual imports start with this option selected.
+The Markdown itself contains the cell values, so other devices can read them even if the workbook does not sync.
+
+For an existing email note, right-click the Markdown file on the device with the extracted workbook.
+Choose **Add Excel tables**, check the paths and confirm **Add tables**. This appends one section after
+the current text. It cannot retrieve a missing file. If you have only the original email, run **Convert email to Markdown** again.
+
+- XLSX, XLSB, XLS and XLSM are processed locally. The converter reads stored cell values without running formulas
+  or macros. A cached calculation may be out of date. It skips marked hidden sheets, rows and columns. It does
+  not reproduce charts, formatting, filters or the workbook layout.
+- Expand the sheet headings under **Excel tables**. Short tables show row numbers beside up to three data
+  columns. Wide reports can show column letters down the left with up to three original rows side by side.
+- Previews are bounded for mobile use. Up to four workbooks, the first 16 sheets per workbook, the first 128
+  worksheet rows, up to 80 populated columns and 160 characters per cell are considered. The combined preview
+  is at most 384 KiB within the 2 MiB note limit. Large or partial previews retain the original email when incomplete.
+  Keep the original workbook for all data. Preview limits are 8 MiB per workbook (4 MiB for XLS) and 32 MiB
+  declared expanded ZIP content. Password-protected, damaged, very complex or slow files may have no preview.
+
 ### Attachments and original emails
 
 On the source device open **Automatic email notes → Import options**. An existing text-only folder stays
@@ -54,7 +76,7 @@ on its original. When the main note already exists, this creates a separate **(e
 - Include the folder and corresponding file types in sync on both devices. In Obsidian Sync check
   [Selective sync](https://help.obsidian.md/sync/settings). Office documents may require **Sync all other types**,
   which can also sync original emails and unrelated files. Review your sync settings before enabling it.
-- Supported exports include PNG, JPEG, GIF, WebP, PDF, UTF-8 TXT, CSV, JSON, DOC, DOCX, XLS, XLSX, XLSB,
+- Supported exports include PNG, JPEG, GIF, WebP, PDF, UTF-8 TXT, CSV, JSON, DOC, DOCX, XLS, XLSX, XLSB, XLSM,
   PPT and PPTX. Up to 80 files, 20 MiB per file and 24 MiB combined. Unsupported or incomplete attachments
   stay in the original. File format checks cannot certify that an attachment is safe to open.
 - Under **Import options → After automatic import**, choose **Keep original** (default), **Move to vault trash**

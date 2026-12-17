@@ -1,23 +1,12 @@
+import { clean, literal } from "./eml-text";
 import PostalMime, { type Address } from "postal-mime";
 import { Parser } from "htmlparser2";
-import { EmailMedia, intactTransfer, type EmailAsset } from "./eml-media";
+import { EmailMedia, intactTransfer, isExcelPart, type EmailAsset } from "./eml-media";
 
 const MAX_BODY = 4 * 1024 * 1024;
 const MAX_NOTE = 2 * 1024 * 1024;
 const blocks = new Set(["p", "div", "br", "li", "ul", "ol", "blockquote", "pre", "section", "article", "hr", "h1", "h2", "h3", "h4", "h5", "h6"]);
 const ignored = new Set(["head", "style", "script", "iframe", "object", "svg", "template", "noscript", "title", "form", "canvas"]);
-
-// Never pass mail markup to the browser or a Markdown renderer. Only our own formatting is active.
-function clean(value: string): string {
-  return value.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, " ").replace(/\s+/g, " ").trim();
-}
-function literal(value: string): string {
-  return clean(value).replace(/[&<>[\]|\x60\\*_$#{}^~%!=@]/g, c => "&#" + c.charCodeAt(0) + ";")
-    .replace(/\bwww\./gi, word => word.slice(0, 3) + "&#46;")
-    .replace(/^(\d+)([.)])\s/, (_, n: string, c: string) => n + (c === "." ? "&#46; " : "&#41; "))
-    .replace(/^[-+]/, c => "&#" + c.charCodeAt(0) + ";")
-    .replace(/:(?=\/\/|:)/g, "&#58;");
-}
 
 type Row = { cells: string[]; headings: number };
 type Part = string | Row[] | { pre: string };
@@ -178,6 +167,7 @@ function address(item: Address): string {
 interface EmailPackage {
   markdown: string;
   directory: string;
+  previewPartial: boolean;
   assets: EmailAsset[];
   skipped: number;
   canTrash: boolean;
@@ -188,11 +178,13 @@ export async function emailMarkdown(bytes: ArrayBuffer): Promise<string> {
 }
 
 type AssetDirectory = string | ((subject: string) => Promise<string>);
-export function emailPackage(bytes: ArrayBuffer, assetDir: AssetDirectory, assessCleanup = true): Promise<EmailPackage> {
-  return convert(bytes, assetDir, assessCleanup);
+export function emailPackage(bytes: ArrayBuffer, assetDir: AssetDirectory | undefined, assessCleanup = true,
+  excel = false, current: () => boolean = () => true): Promise<EmailPackage> {
+  return convert(bytes, assetDir, assessCleanup, excel, current);
 }
 
-async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessCleanup = false): Promise<EmailPackage> {
+async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessCleanup = false,
+  excel = false, current: () => boolean = () => true): Promise<EmailPackage> {
   if (bytes.byteLength > 25 * 1024 * 1024) throw Error("Message too large");
   const mail = await PostalMime.parse(bytes, { forceRfc822Attachments: true, maxPartCount: 512, maxNestingDepth: 32, maxHeadersSize: 512 * 1024 });
   if (!completeMultipart(bytes, mail.headers.find(h => h.key === "content-type")?.value ?? "")) throw Error("Incomplete multipart message");
@@ -231,12 +223,25 @@ async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessClea
   if (!body && (mail.html?.trim() || mail.text?.trim())) throw Error("No readable body");
   lines.push("", "## Message", "", body || "_No text body. See the original email._", "");
   media?.append(lines, literal);
-  const markdown = lines.join("\n");
-  if (new TextEncoder().encode(markdown).byteLength > MAX_NOTE) throw Error("Note too large");
+  let markdown = lines.join("\n");
+  const remaining = MAX_NOTE - new TextEncoder().encode(markdown).byteLength;
+  if (remaining < 0) throw Error("Note too large");
+  let previewPartial = false;
+  const books = excel ? mail.attachments.filter(isExcelPart) : [];
+  if (books.length) {
+    try {
+      const { excelPreview } = await import("./excel-preview");
+      // Text-only imports use the same validated bytes, without creating files or emitting their paths.
+      const inputs = media ?? new EmailMedia(books, "Excel");
+      const preview = await excelPreview(inputs.saved, books.length, remaining, current);
+      previewPartial = preview.partial;
+      markdown += preview.markdown;
+    } catch { previewPartial = true; }
+  }
   // The extra transfer pass is only necessary for a requested move to trash.
-  const canTrash = assessCleanup && !!media && !media.incomplete && !media.missing.length && textPresent &&
+  const canTrash = assessCleanup && !previewPartial && !!media && !media.incomplete && !media.missing.length && textPresent &&
     ![mail.text, mail.html, markdown].some(s => s && (s.length > MAX_BODY || s.includes("\ufffd") ||
       s.includes("\0") || s.includes("-----BEGIN PGP MESSAGE-----"))) && intactTransfer(bytes, media.saved.length);
-  return { markdown, directory, assets: media?.saved.map(({ path, data }) => ({ path, data })) ?? [],
+  return { markdown, directory, previewPartial, assets: media?.saved.map(({ path, data }) => ({ path, data })) ?? [],
     skipped: media?.missing.length ?? 0, canTrash };
 }
