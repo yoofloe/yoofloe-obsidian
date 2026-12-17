@@ -61,7 +61,16 @@ function setup() {
   }
   let notify;
   const firstNotice=new Promise(resolve=>{notify=resolve});
-  const sdk={TFile,TFolder,MarkdownView:class{},Notice:class{constructor(m){notices.push(m);notify(m)}},FuzzySuggestModal:class{},Modal:class{}};
+  class ProgressElement {
+    addClass(){} setText(){} addEventListener(){}
+    createEl(){return new ProgressElement()}
+    createDiv(){return new ProgressElement()}
+  }
+  class Modal {
+    modalEl=new ProgressElement();contentEl=new ProgressElement();
+    open(){} close(){this.onClose?.()} setTitle(){}
+  }
+  const sdk={TFile,TFolder,MarkdownView:class{},Notice:class{constructor(m){notices.push(m);notify(m)}},FuzzySuggestModal:class{},Modal};
   const context={module:{exports:{}},exports:{},require:n=>{assert.equal(n,'obsidian');return sdk;},
     TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,Blob,ReadableStream,atob,btoa,URL,Date,crypto,
     window:{setTimeout:cb=>{timers.set(++ix,cb);return ix},clearTimeout:id=>timers.delete(id)}};

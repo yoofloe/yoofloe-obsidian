@@ -47,6 +47,13 @@ manual imports. A locally bundled worker processes the workbook without calling 
 resources. Hidden flags are respected where identified. Visible formulas can include saved results derived
 from hidden data. Check the note before sharing. A limited or failed preview blocks automatic removal of the email.
 
+From 0.9.46, local failure hints can include the generated workbook filename and a fixed reason code
+in the synced note. The plugin does not include raw parser errors or cell contents in these hints.
+An approved retry reads the listed workbooks one at a time. If offered, it may also read a matching
+original email beside the note and verify its SHA-256 digest before recovering missing workbook data.
+It only updates the confirmed note. Retries never delete email or write attachment files. No sync
+setting, mail account, remote service or AI provider is used to retrieve a missing workbook.
+
 Automatic cleanup is a separate device-local choice, off by default. After verification, the selected option
 moves the original to the vault's local `.trash` or permanently deletes it without using trash.
 Permanent deletion requires explicit confirmation, including for previously saved emails without notes.

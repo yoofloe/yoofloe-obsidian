@@ -49,7 +49,7 @@ function wideTable(rows: RecordRow[], columns: number[], budget: number): { text
 }
 
 // Use Excel coordinates, including when a sheet starts below row 1 or contains sparse columns.
-function table(sheet: WorkSheet, name: string, budget: number, open: boolean): ExcelResult {
+function table(sheet: WorkSheet, name: string, budget: number, open: boolean, scanRows: number): ExcelResult {
   const values = new Map<number, RecordRow>(), widths = new Map<number, number>();
   let partial = !!sheet["!fullref"];
   const rowInfo = sheet["!rows"], colInfo = sheet["!cols"];
@@ -58,7 +58,7 @@ function table(sheet: WorkSheet, name: string, budget: number, open: boolean): E
     const { r, c } = utils.decode_cell(key);
     const cell = sheet[key] as CellObject;
     if (rowInfo?.[r]?.hidden || colInfo?.[c]?.hidden || cell.t === "z" || cell.v == null) continue;
-    if (r >= MAX_ROWS || c >= 16384) { partial = true; continue; }
+    if (r >= scanRows || c >= 16384 || !values.has(r) && values.size >= MAX_ROWS) { partial = true; continue; }
     // Only the stored display value. Never use formula text, cell HTML, comments or link targets.
     const raw = cell.w ?? String(cell.v);
     if (!raw.trim()) continue;
@@ -126,8 +126,16 @@ function table(sheet: WorkSheet, name: string, budget: number, open: boolean): E
 /** Runs in a short-lived worker with no vault handles or user account data. */
 export function workbookTables(job: ExcelJob): ExcelResult {
   checkWorkbook(job.data, job.ext);
+  const normal = readTables(job, MAX_ROWS);
+  if (normal.markdown || !normal.partial) return normal;
+  // Some templates have no visible values in the opening rows. A single deeper pass
+  // still caps the output at 128 populated rows, and never enables source cleanup.
+  return { ...readTables(job, 512), partial: true };
+}
+
+function readTables(job: ExcelJob, scanRows: number): ExcelResult {
   const book = read(new Uint8Array(job.data), {
-    type: "array", sheetRows: MAX_ROWS, sheets: Array.from({ length: MAX_SHEETS }, (_, i) => i),
+    type: "array", sheetRows: scanRows, sheets: Array.from({ length: MAX_SHEETS }, (_, i) => i),
     dense: false, cellStyles: true, cellText: true, cellFormula: false, cellHTML: false,
     bookVBA: false, bookDeps: false, bookFiles: false, sheetStubs: false,
   });
@@ -139,7 +147,7 @@ export function workbookTables(job: ExcelJob): ExcelResult {
     const sheet = book.Sheets[name];
     if (!sheet || sheet["!type"] && sheet["!type"] !== "sheet") { partial = true; continue; }
     const allow = Math.floor(remaining / (selected.length - index));
-    const result = table(sheet, name, allow, !sections.length);
+    const result = table(sheet, name, allow, !sections.length, scanRows);
     partial ||= result.partial;
     if (!result.markdown) continue;
     const cost = size(result.markdown);

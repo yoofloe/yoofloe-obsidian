@@ -16,7 +16,8 @@ class Worker {
     void this.source.then(source => {
       if (this.stopped) return;
       const self = { postMessage: result => this.onmessage({ data: result }) };
-      const context = { self, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, DataView, atob, btoa };
+      const context = { self, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, DataView, atob, btoa,
+        ReadableStream,DecompressionStream:globalThis.DecompressionStream };
       vm.runInNewContext(source, context);
       self.onmessage({ data });
     }).catch(error => { console.error(error.message.slice(0,100)); this.onerror({ preventDefault() {} }); });
@@ -131,9 +132,63 @@ test('a failed or cancelled preview leaves the message and originals intact',asy
     const unsupported=await emailPackage(bytes,dir,true,true);
     assert.equal(unsupported.assets.length,1);
     assert.match(unsupported.markdown,/No preview available/);
+    assert.equal(unsupported.excelIssues[0].code,'runtime');
+    assert.match(unsupported.markdown,/001-order.xlsx · runtime/);
     assert.doesNotMatch(unsupported.markdown,/^## Excel tables$/m);
     assert(!unsupported.canTrash);
   } finally { globalThis.Worker=prev; }
+});
+
+test('timeout stops the worker exactly once, ignores late output and preserves the email and workbook',async()=>{
+  const prev=globalThis.Worker, originalTimer=window.setTimeout;
+  const data=workbook(), bytes=email([data,'slow.xlsx']);
+  let terminate=0,worker;
+  try {
+    window.setTimeout=fn=>setTimeout(fn,1);
+    globalThis.Worker=class {
+      constructor(){worker=this}
+      postMessage(){}
+      terminate(){terminate++}
+    };
+    const result=await emailPackage(bytes,dir,true,true);
+    worker.onmessage({data:{markdown:'TOO LATE',partial:false}});
+    assert.equal(terminate,1);
+    assert.equal(result.excelIssues[0].code,'timeout');
+    assert.match(result.markdown,/001-slow.xlsx · timeout/);
+    assert.doesNotMatch(result.markdown,/TOO LATE/);
+    assert.equal(Buffer.compare(Buffer.from(result.assets[0].data),data),0);
+    assert(!result.canTrash);
+  } finally { globalThis.Worker=prev;window.setTimeout=originalTimer; }
+});
+
+test('a blank first window is retried once with real coordinates, and an empty workbook explains the limit',async()=>{
+  const bytes=workbook('xlsx',[],(_wb,ws)=>{
+    ws.A129={t:'s',v:'Late value'};ws.B129={t:'s',v:'PRIVATE_COLUMN'};
+    ws['!cols']=[{},{hidden:true}];ws.A513={t:'s',v:'BELOW_LIMIT'};ws['!ref']='A1:B513';
+  });
+  const deferred=await emailPackage(email([bytes,'sparse.xlsx']),dir,true,true);
+  assert.match(deferred.markdown,/\| 129 \| Late value/);
+  assert.doesNotMatch(deferred.markdown,/PRIVATE_COLUMN|BELOW_LIMIT/);
+  assert(deferred.previewPartial);assert(!deferred.canTrash);
+  const empty=await emailPackage(email([workbook('xlsx',[['']]),'empty.xlsx']),dir,true,true);
+  assert.equal(empty.excelIssues[0].code,'empty');
+  assert.match(empty.markdown,/No visible saved values/);assert(!empty.canTrash);
+});
+
+test('the actual bundled worker retries a large worksheet and preserves original bytes and cleanup policy',async()=>{
+  const base=workbook('xlsx',[['First'],['Second']]);
+  const z=CFB.read(base,{type:'buffer'}),entry=CFB.find(z,'/xl/worksheets/sheet1.xml');
+  const extra='<row r="35000"><c r="A35000" t="str"><v>OMITTED</v></c></row>';
+  const xml=Buffer.from(entry.content).toString().replace('</sheetData>',extra+'</sheetData>')
+    .replace('</worksheet>',' '.repeat(8*1024*1024)+'</worksheet>');
+  entry.content=Buffer.from(xml);entry.size=entry.content.length;
+  const book=Buffer.from(CFB.write(z,{fileType:'zip',type:'array',compression:false}));
+  const result=await emailPackage(email([book,'large.xlsx']),dir,true,true);
+  assert.equal(result.excelIssues[0]?.code,'reduced');
+  assert.match(result.markdown,/First/);assert.match(result.markdown,/Large workbook preview/);
+  assert.doesNotMatch(result.markdown,/OMITTED/);
+  assert.equal(result.canTrash,false);assert.equal(result.previewPartial,true);
+  assert.equal(Buffer.compare(Buffer.from(result.assets[0].data),book),0);
 });
 
 test('very wide sheets use bounded, ordered column groups and workbook counts are capped',async()=>{
