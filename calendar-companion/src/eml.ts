@@ -1,5 +1,6 @@
 import PostalMime, { type Address } from "postal-mime";
 import { Parser } from "htmlparser2";
+import { EmailMedia, intactTransfer, type EmailAsset } from "./eml-media";
 
 const MAX_BODY = 4 * 1024 * 1024;
 const MAX_NOTE = 2 * 1024 * 1024;
@@ -51,7 +52,7 @@ function completeMultipart(bytes: ArrayBuffer, contentType: string): boolean {
 }
 
 /** Tokenize HTML without a DOM, fetching neither links nor tracking pixels. Flatten layout tables. */
-function htmlParts(html: string): Part[] {
+function htmlParts(html: string, media?: EmailMedia): Part[] {
   const parts: Part[] = [];
   let hidden = 0, depth = 0, cellCount = 0, tableDepth = 0, line = "", cell = "", heading = false;
   let rows: Row[] = [], row: Row | null = null, inCell = false, pre = false;
@@ -69,7 +70,11 @@ function htmlParts(html: string): Part[] {
       if (hidden || ignored.has(name) || "hidden" in attrs || /(?:display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all)/i.test(attrs.style ?? "")) {
         hidden++; return;
       }
-      if (name === "pre" && !inCell) { flush(); pre = true; }
+      if (media && name === "img") {
+        const token = media.imageToken((attrs.src ?? "").trim());
+        if (inCell) cell += token;
+        else line += token;
+      } else if (name === "pre" && !inCell) { flush(); pre = true; }
       else if (name === "tr" && tableDepth > 1 && inCell) cell += " / ";
       else if (name === "table") {
         flush();
@@ -84,6 +89,7 @@ function htmlParts(html: string): Part[] {
     },
     ontext(text) {
       if (hidden) return;
+      if (media) text = text.replace(/[\ue000\ue001]/g, "");
       if (inCell) cell += text;
       else line += text;
     },
@@ -169,7 +175,23 @@ function address(item: Address): string {
   return item.name && item.address ? item.name + " <" + item.address + ">" : item.address || item.name;
 }
 
+interface EmailPackage {
+  markdown: string;
+  assets: EmailAsset[];
+  skipped: number;
+  canTrash: boolean;
+}
+
 export async function emailMarkdown(bytes: ArrayBuffer): Promise<string> {
+  return (await convert(bytes)).markdown;
+}
+
+export function emailPackage(bytes: ArrayBuffer, assetDir: string, assessCleanup = true): Promise<EmailPackage> {
+  return convert(bytes, assetDir, assessCleanup);
+}
+
+async function convert(bytes: ArrayBuffer, assetDir?: string, assessCleanup = false): Promise<EmailPackage> {
+  if (bytes.byteLength > 25 * 1024 * 1024) throw Error("Message too large");
   const mail = await PostalMime.parse(bytes, { forceRfc822Attachments: true, maxPartCount: 512, maxNestingDepth: 32, maxHeadersSize: 512 * 1024 });
   if (!completeMultipart(bytes, mail.headers.find(h => h.key === "content-type")?.value ?? "")) throw Error("Incomplete multipart message");
   if (!mail.headers.some(h => /^(from|sender|to|subject|date|message-id)$/i.test(h.key))) throw Error("Missing message headers");
@@ -180,20 +202,37 @@ export async function emailMarkdown(bytes: ArrayBuffer): Promise<string> {
   field("Date", mail.headers.find(h => h.key === "date")?.value ?? mail.date);
   field("To", mail.to?.map(address).join(", "));
   field("Cc", mail.cc?.map(address).join(", "));
+  const media = assetDir === undefined ? undefined : new EmailMedia(mail.attachments, assetDir);
   const files = mail.attachments.filter(a => a.disposition !== "inline" && !a.related);
   const inline = mail.attachments.length - files.length;
-  if (files.length || inline) {
+  if (!media && (files.length || inline)) {
     lines.push("", "> [!info]- In the original email · " + files.length + " attachments · " + inline + " inline files");
     for (const f of files) lines.push("> - " + literal(f.filename || f.mimeType || "Attachment"));
   }
-  let body = "";
+  let body = "", textPresent = false;
   if (mail.html && mail.html.length <= MAX_BODY) {
-    try { body = render(htmlParts(mail.html)); } catch { /* Fall back to the separate plain-text part. */ }
+    try {
+      body = render(htmlParts(mail.html, media));
+      textPresent = !!body.replace(/\ue000\d+\ue001/g, "").trim();
+      if (media) body = media.embed(body);
+    } catch { body = ""; }
   }
-  if (!body && mail.text && mail.text.length <= MAX_BODY) body = render(plainParts(mail.text));
+  if (!textPresent && mail.html && media) media.incomplete = true;
+  if ((!body || media && !textPresent) && mail.text?.trim() && mail.text.length <= MAX_BODY) {
+    // Some HTML alternatives contain only a logo. Keep the actual plain text as well.
+    const plain = render(plainParts(mail.text));
+    body = body ? plain + "\n\n" + body : plain;
+    textPresent = !!mail.text.trim();
+  }
   if (!body && (mail.html?.trim() || mail.text?.trim())) throw Error("No readable body");
   lines.push("", "## Message", "", body || "_No text body. See the original email._", "");
+  media?.append(lines, literal);
   const markdown = lines.join("\n");
   if (new TextEncoder().encode(markdown).byteLength > MAX_NOTE) throw Error("Note too large");
-  return markdown;
+  // The extra transfer pass is only necessary for a requested move to trash.
+  const canTrash = assessCleanup && !!media && !media.incomplete && !media.missing.length && textPresent &&
+    ![mail.text, mail.html, markdown].some(s => s && (s.length > MAX_BODY || s.includes("\ufffd") ||
+      s.includes("\0") || s.includes("-----BEGIN PGP MESSAGE-----"))) && intactTransfer(bytes, media.saved.length);
+  return { markdown, assets: media?.saved.map(({ path, data }) => ({ path, data })) ?? [],
+    skipped: media?.missing.length ?? 0, canTrash };
 }

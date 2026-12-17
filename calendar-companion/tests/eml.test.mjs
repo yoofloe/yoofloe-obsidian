@@ -55,7 +55,7 @@ function setup() {
   }
   const sdk={TFile,TFolder,Notice:class{constructor(m){notices.push(m)}},FuzzySuggestModal:class{},Modal:class{}};
   const context={module:{exports:{}},exports:{},require:n=>{assert.equal(n,'obsidian');return sdk;},
-    TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,Blob,ReadableStream,atob,btoa,URL,Date,
+    TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,Blob,ReadableStream,atob,btoa,URL,Date,crypto,
     window:{setTimeout:cb=>{timers.set(++ix,cb);return ix},clearTimeout:id=>timers.delete(id)}};
   vm.runInNewContext(bundle.outputFiles[0].text,context);
   const root=new TFolder('/'), folder=new TFolder('Inbox'), child=new TFolder('Inbox/Private');
@@ -66,9 +66,9 @@ function setup() {
     loadLocalStorage:()=>stored,saveLocalStorage:(_,v)=>{stored=v}};
   const importer=new context.module.exports.EmailImporter(app);
   const drain=async()=>{
-    for(let i=0;i<60;i++){
+    for(let i=0;i<250;i++){
       for(const [id,cb] of timers){timers.delete(id);cb();break;}
-      await new Promise(resolve=>setImmediate(resolve));
+      await new Promise(resolve=>setTimeout(resolve,1));
       if(!timers.size && !importer.processing)return;
     }
     assert.fail('queue failed to drain');
@@ -91,6 +91,89 @@ test('disabled by default, device-local catch-up, single-folder events and idemp
   assert.deepEqual(f.writes.map(w=>w.path),['Inbox/First.md','Inbox/Next.md']);
   assert.match(f.writes[0].text,/Just a message/);
   assert.equal(f.files.get(first.path),first);
+});
+
+function attachmentFixture(mime='text/plain', name='report.txt') {
+  const f=setup(), vault=f.app.vault;
+  const content=raw('Subject: Local test\nContent-Type: multipart/mixed; boundary=example\n\n'+
+    '--example\nContent-Type: text/plain\n\nBody\n--example\nContent-Type: '+mime+'\nContent-Disposition: attachment; filename="'+name+'"\n'+
+    'Content-Transfer-Encoding: base64\n\n'+encoded('Attachment data')+'\n--example--\n');
+  const original = new f.TFile(f.folder,'New.eml');
+  original.stat.size=content.byteLength;
+  const disk=new Map([[original.path,content]]), bin=[], trash=[];
+  vault.getFolderByPath=path=>f.files.get(path) instanceof f.TFolder?f.files.get(path):null;
+  vault.createFolder=async path=>new f.TFolder(path);
+  vault.readBinary=async file=>disk.get(file.path).slice(0);
+  const save=(path,bytes)=>{
+    assert(!f.files.has(path));
+    const file={path,stat:{size:bytes.byteLength,mtime:10}};
+    f.files.set(path,file);disk.set(path,bytes.slice(0));return file;
+  };
+  vault.createBinary=async(path,data)=>{bin.push(path);return save(path,data)};
+  vault.create=async(path,text)=>{f.writes.push({path,text});return save(path,rawExact(text))};
+  vault.adapter.trashLocal=async path=>{
+    assert.equal(f.files.get(path),original);assert.equal(f.writes.length,1);
+    trash.push(path);f.files.delete(path);
+  };
+  const rawExact=text=>new TextEncoder().encode(text).buffer;
+  const start=async(files=true,remove=true)=>{await f.importer.setFolder(f.folder,{files,trash:remove});await f.drain()};
+  return {...f,vault,bin,trash,original,disk,start};
+}
+
+test('only an opted-in automatic import can trash a source after exact local readback',async()=>{
+  for(const [files,trash] of [[false,false],[false,true],[true,false],[true,true]]) {
+    const f=attachmentFixture();await f.start(files,trash);
+    assert.equal(f.bin.length,Number(files));
+    assert.equal(f.writes.length,1);
+    assert.equal(f.trash.length,Number(files&&trash));
+    assert.equal(f.app.loadLocalStorage().cleanup,files&&trash?'verified-vault-trash':'keep');
+    if(files) {
+      assert.equal(new TextDecoder().decode(f.disk.get(f.bin[0])),'Attachment data');
+      assert(f.writes[0].text.includes('[['+f.bin[0]+']]'));
+    }
+  }
+});
+
+test('existing notes, manual copies, blocked attachments and unsuccessful writes always retain the original',async()=>{
+  const f=attachmentFixture();new f.TFile(f.folder,'New.md');await f.start();
+  assert.equal(f.writes.length,0);assert.equal(f.bin.length,0);assert.equal(f.trash.length,0);
+  f.app.workspace={getLeaf:()=>({openFile:async()=>{}})};
+  await f.importer.convert(f.original,true,'Inbox/New (email copy).md',true);
+  assert.equal(f.writes[0].path,'Inbox/New (email copy).md');assert.equal(f.trash.length,0);
+  const g=attachmentFixture('application/octet-stream','bad.exe');await g.start();
+  assert.equal(g.bin.length,0);assert.equal(g.trash.length,0);assert.equal(g.writes.length,1);
+  for(const method of ['create','createBinary','createFolder']){
+    const q=attachmentFixture();q.vault[method]=async()=>{throw Error('Storage unavailable')};
+    await q.start();assert.equal(q.trash.length,0);assert(q.files.has(q.original.path));
+  }
+});
+
+test('corrupt binary, corrupt note, changed source, revoked settings or replacing a file stop cleanup',async()=>{
+  for(const change of ['binary','note','source','revoke','replace']){
+    const f=attachmentFixture();
+    const create=f.vault.create;
+    f.vault.create=async(path,text)=>{
+      const note=await create(path,text);
+      if(change==='revoke')await f.off();
+      else if(change==='replace')f.files.set(f.bin[0],{...f.files.get(f.bin[0])});
+      else new Uint8Array(f.disk.get(change==='note'?path:change==='binary'?f.bin[0]:f.original.path))[0]^=1;
+      return note;
+    };
+    await f.start();assert.equal(f.trash.length,0,change);assert(f.files.has(f.original.path));
+  }
+});
+
+test('interrupted imports reuse only matching assets and never replace a different file',async()=>{
+  for(const corrupt of [false,true]){
+    const f=attachmentFixture(), create=f.vault.create;
+    f.vault.create=async()=>{throw Error('Interrupted')};
+    await f.start();
+    assert.equal(f.bin.length,1);assert.equal(f.trash.length,0);
+    if(corrupt)new Uint8Array(f.disk.get(f.bin[0]))[0]^=1;
+    f.vault.create=create;await f.start();
+    assert.equal(f.bin.length,1);assert.equal(f.writes.length,Number(!corrupt));
+    assert.equal(f.trash.length,Number(!corrupt));
+  }
 });
 
 test('never overwrite an existing note, hidden path, uncached conflict or an oversized message', async () => {
