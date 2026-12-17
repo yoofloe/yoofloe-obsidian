@@ -66,6 +66,12 @@
 .yoofloe-ai .y-ai-jump-latest { color:var(--text-normal); }
 .yoofloe-ai .y-ai-chat-tools[hidden], .yoofloe-ai .y-ai-jump-slot[hidden], .yoofloe-ai .y-ai-jump-latest[hidden] { display:none; }
 .y-ai-note-path { white-space:normal; overflow-wrap:anywhere; user-select:text; }
+.y-ai-email-options { container: y-email / inline-size; }
+@container y-email (max-width: 430px) {
+  .y-ai-email-options .y-ai-email-cleanup { flex-direction:column; align-items:stretch; gap:8px; }
+  .y-ai-email-cleanup .setting-item-info { margin:0; }
+  .y-ai-email-cleanup .setting-item-control, .y-ai-email-cleanup select { width:100%; min-width:0; }
+}
 @container (max-width:235px) { .yoofloe-ai .y-ai-header .y-ai-new-conversation { display:none; } }
 @container (max-width:340px) {
   .yoofloe-ai .y-ai-use-opened { width:var(--y-ai-tool-size); justify-content:center; padding:0; }

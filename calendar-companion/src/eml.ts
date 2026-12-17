@@ -177,6 +177,7 @@ function address(item: Address): string {
 
 interface EmailPackage {
   markdown: string;
+  directory: string;
   assets: EmailAsset[];
   skipped: number;
   canTrash: boolean;
@@ -186,11 +187,12 @@ export async function emailMarkdown(bytes: ArrayBuffer): Promise<string> {
   return (await convert(bytes)).markdown;
 }
 
-export function emailPackage(bytes: ArrayBuffer, assetDir: string, assessCleanup = true): Promise<EmailPackage> {
+type AssetDirectory = string | ((subject: string) => Promise<string>);
+export function emailPackage(bytes: ArrayBuffer, assetDir: AssetDirectory, assessCleanup = true): Promise<EmailPackage> {
   return convert(bytes, assetDir, assessCleanup);
 }
 
-async function convert(bytes: ArrayBuffer, assetDir?: string, assessCleanup = false): Promise<EmailPackage> {
+async function convert(bytes: ArrayBuffer, assetDir?: AssetDirectory, assessCleanup = false): Promise<EmailPackage> {
   if (bytes.byteLength > 25 * 1024 * 1024) throw Error("Message too large");
   const mail = await PostalMime.parse(bytes, { forceRfc822Attachments: true, maxPartCount: 512, maxNestingDepth: 32, maxHeadersSize: 512 * 1024 });
   if (!completeMultipart(bytes, mail.headers.find(h => h.key === "content-type")?.value ?? "")) throw Error("Incomplete multipart message");
@@ -202,7 +204,9 @@ async function convert(bytes: ArrayBuffer, assetDir?: string, assessCleanup = fa
   field("Date", mail.headers.find(h => h.key === "date")?.value ?? mail.date);
   field("To", mail.to?.map(address).join(", "));
   field("Cc", mail.cc?.map(address).join(", "));
-  const media = assetDir === undefined ? undefined : new EmailMedia(mail.attachments, assetDir);
+  // Resolve the folder from the decoded subject in this same MIME pass, only for mail with files.
+  const directory = typeof assetDir === "function" ? mail.attachments.length ? await assetDir(mail.subject ?? "") : "" : assetDir ?? "";
+  const media = assetDir === undefined ? undefined : new EmailMedia(mail.attachments, directory || "Email files");
   const files = mail.attachments.filter(a => a.disposition !== "inline" && !a.related);
   const inline = mail.attachments.length - files.length;
   if (!media && (files.length || inline)) {
@@ -233,6 +237,6 @@ async function convert(bytes: ArrayBuffer, assetDir?: string, assessCleanup = fa
   const canTrash = assessCleanup && !!media && !media.incomplete && !media.missing.length && textPresent &&
     ![mail.text, mail.html, markdown].some(s => s && (s.length > MAX_BODY || s.includes("\ufffd") ||
       s.includes("\0") || s.includes("-----BEGIN PGP MESSAGE-----"))) && intactTransfer(bytes, media.saved.length);
-  return { markdown, assets: media?.saved.map(({ path, data }) => ({ path, data })) ?? [],
+  return { markdown, directory, assets: media?.saved.map(({ path, data }) => ({ path, data })) ?? [],
     skipped: media?.missing.length ?? 0, canTrash };
 }
