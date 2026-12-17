@@ -565,7 +565,7 @@ class YoofloeSettings extends PluginSettingTab {
   }
   private rows(): SettingsRow[] {
     const rows: SettingsRow[] = [
-      { name: "Automatic email notes", desc: "Convert .eml files in one folder on this device to Markdown, without AI. Your vault can sync the notes.", aliases: ["email", "eml", "mail", "import"],
+      { name: "Automatic email notes", desc: "Convert .eml files locally. Manage attachments, inline images and optional cleanup.", aliases: ["email", "eml", "mail", "import", "attachments", "trash"],
         render: setting => { setting.addButton(b => b.setButtonText("Manage").onClick(() => this.yoofloe.configureEmail())); } },
       { name: "Workspace", heading: true, desc: "Write, edit, organize and explore Markdown with your own OpenAI key. Works independently on desktop, mobile and tablets. Yoofloe Calendar is optional." },
       { name: "Yoofloe", desc: "Discover Yoofloe apps and support at www.yoofloe.com.", aliases: ["website", "homepage", "Yoofloe"], render: setting => { setting.descEl.appendText(" "); setting.descEl.createEl("a", { text: "www.yoofloe.com", href: "https://www.yoofloe.com", attr: { target: "_blank", rel: "noopener noreferrer" } }); } },

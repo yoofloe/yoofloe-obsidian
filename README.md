@@ -27,11 +27,32 @@ Your usual vault sync can carry the **Markdown note** to another device, even wh
 Include the folder in sync. The receiving device only needs Obsidian. The source device must open the vault with Yoofloe enabled.
 For one message, choose **Yoofloe → Convert email to Markdown** or right-click an email.
 
-Conversion runs locally without AI, a key or a mail account. It includes the subject, sender, date, recipients,
-readable body and attachment names. Wide tables are split into numbered sections. HTML formatting, images,
-complex merged cells and interactive links may differ. The original and attachments stay in the email.
-Existing notes are never updated or overwritten. Use a distinct filename for each message.
+Conversion runs locally without AI, a key or a mail account. It includes the subject, sender, date, recipients
+and readable body. Wide tables are split into numbered sections. HTML formatting, complex merged cells
+and interactive links may differ. Existing notes are never updated or overwritten. Use a distinct filename for each message.
 The limits are 25 MiB per email and 2 MiB per generated note. Encrypted messages require a readable export.
+
+### Attachments and original emails
+
+On the source device open **Automatic email notes → Import options**. An existing text-only folder stays
+text-only on update. For a new folder or a single manual import, review the **Save attachments and inline images**
+switch before confirming. To add files to a previously converted email, run **Convert email to Markdown**
+on its original. When the main note already exists, this creates a separate **(email copy)** note.
+
+- Files are stored beside the notes under **Email files** in a subfolder per message. Embedded images use local
+  references. Image and PDF attachments can be previewed in the note. Other supported files open via links
+  and may need a compatible app. Only open attachments you trust. External images are never requested.
+- Include the folder and corresponding file types in sync on both devices. In Obsidian Sync check
+  [Selective sync](https://help.obsidian.md/sync/settings). Office documents may require **Sync all other types**,
+  which can also sync original emails and unrelated files. Review your sync settings before enabling it.
+- Supported exports include PNG, JPEG, GIF, WebP, PDF, UTF-8 TXT, CSV, JSON, DOC, DOCX, XLS, XLSX, XLSB,
+  PPT and PPTX. Up to 80 files, 20 MiB per file and 24 MiB combined. Unsupported or incomplete attachments
+  stay in the original. File format checks cannot certify that an attachment is safe to open.
+- **Move originals to vault trash** is off by default and requires confirmation. It applies only to new
+  automatic conversions with file export enabled, including existing emails without notes. The original is
+  moved to the local vault's `.trash` after the saved note, exported files and source pass local checks.
+  Manual conversions, skipped files, conflicts and failed checks keep the original. Local checks cannot
+  confirm delivery to another device. Keep a separate backup if exact originals are important.
 
 ## Note tools
 

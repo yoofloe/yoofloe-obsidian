@@ -9,10 +9,15 @@ From 0.9.39, a manual import reads the selected email. Optional automatic conver
 `.eml` files directly inside one folder you confirm on this device. The folder choice is stored locally for this vault.
 Disable it under **Automatic email notes**. Turning it off leaves originals and created notes in place.
 
-The converter does not use a model, fetch external images, open attachments or transmit the email.
-It decodes the message locally and creates a normal Markdown note in the same folder. It can contain names,
-addresses, private message history and attachment filenames. The note follows your vault's sync, sharing,
-backup, search and subsequent AI access settings. Check the destination before enabling this in a shared vault.
+The converter does not use a model, fetch external images, execute attachments or transmit the email.
+It decodes the message locally and creates a normal Markdown note in the same folder. The note may contain
+names, addresses, private message history and attachment filenames. With file export selected, supported
+images and documents are also saved in an **Email files** subfolder. Review these settings before enabling
+conversion in a shared vault. The note and files follow your vault's sync, sharing, backup, search and subsequent AI access settings.
+
+Automatic cleanup is a separate device-local choice, off by default. It moves the original email to the
+vault's local `.trash` after verifying the local export. It does not check remote sync. If the original is
+synced, moving it may also remove it from other devices. Manual imports always keep the original.
 
 ## Note tools
 
