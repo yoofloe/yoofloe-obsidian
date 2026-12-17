@@ -32,10 +32,12 @@ import { generatedStore } from "./generated-files";
 import { attachmentStore, MAX_ATTACHMENT_BYTES } from "./attachments";
 import { boundedOpenAiDownload, providerFiles } from "./provider-files";
 import { WorkspaceNotePicker } from "./note-picker";
+import { EmailImporter } from "./eml-import";
 
 const STORE_URL = "https://play.google.com/store/apps/details?id=com.yoofloe.calendar";
 /** Plugin ID, local secret binding and the Calendar v2/v3 callback stay stable. No startup network requests. */
 export default class YoofloeAiPlugin extends Plugin {
+  private email?: EmailImporter;
   private live = true;
   private toolsModal?: NoteToolsModal;
   private ai: AiContext | null = null;
@@ -62,13 +64,29 @@ export default class YoofloeAiPlugin extends Plugin {
       ["inbox", "Organize inbox"], ["report", "Prepare activity report"], ["canvas", "Create a concept canvas"]
     ] as const;
     for (const [mode, name] of shortcuts) this.addCommand({ id: "tool-" + mode, name, callback: () => this.openTools(undefined, mode) });
+    this.addCommand({ id: "convert-email", name: "Convert email to Markdown", icon: "mail", callback: () => this.email?.pick() });
+    this.addCommand({ id: "auto-email", name: "Automatic email notes", icon: "folder-input", callback: () => this.email?.configure() });
     this.addRibbonIcon("sparkles", "Yoofloe", () => this.openWorkspace());
     if (this.app.workspace) {
+      const email = this.email = new EmailImporter(this.app);
+      this.register(() => email.dispose());
+      this.app.workspace.onLayoutReady(() => {
+        if (!this.live) return;
+        this.registerEvent(this.app.vault.on("create", file => { if (file instanceof TFile) email.changed(file); }));
+        this.registerEvent(this.app.vault.on("modify", file => { if (file instanceof TFile) email.changed(file); }));
+        this.registerEvent(this.app.vault.on("rename", file => email.changed(file)));
+        this.registerEvent(this.app.vault.on("delete", file => { if (file instanceof TFolder) email.changed(file); }));
+        void email.restore();
+      });
       this.registerEvent(this.app.workspace.on("editor-menu", (menu, _editor, info) => {
         if (info instanceof MarkdownView) menu.addItem(item => item.setTitle("Note tools").setIcon("wand-sparkles").onClick(() => this.openTools(info)));
         if (info instanceof MarkdownView) menu.addItem(item => item.setTitle("Yoofloe").setIcon("sparkles").onClick(() => this.openWorkspace(info)));
       }));
       this.registerEvent(this.app.workspace.on("file-menu", (menu, file, _source, leaf) => {
+        if (file instanceof TFile && file.extension.toLowerCase() === "eml")
+          menu.addItem(item => item.setTitle("Convert email to Markdown").setIcon("mail").onClick(() => email.confirmFile(file)));
+        if (file instanceof TFolder)
+          menu.addItem(item => item.setTitle("Automatic email notes").setIcon("folder-input").onClick(() => email.configure(file)));
         const view = leaf?.view; if (view instanceof MarkdownView && view.file === file) menu.addItem(item => item.setTitle("Yoofloe").setIcon("sparkles").onClick(() => this.openWorkspace(view)));
       }));
       const update = () => this.updateActions();
@@ -126,6 +144,7 @@ export default class YoofloeAiPlugin extends Plugin {
       new Notice("No matching local request. Start a new Calendar lookup in Yoofloe.");
     });
   }
+  configureEmail(): void { this.email?.configure(); }
   private capture(view: MarkdownView): WorkspaceSource | null {
     if (!view.file || sharedConversationPath(view.file.path)) return null;
     const source: WorkspaceSource = { path: view.file.path };
@@ -546,6 +565,8 @@ class YoofloeSettings extends PluginSettingTab {
   }
   private rows(): SettingsRow[] {
     const rows: SettingsRow[] = [
+      { name: "Automatic email notes", desc: "Convert .eml files in one folder on this device to Markdown, without AI. Your vault can sync the notes.", aliases: ["email", "eml", "mail", "import"],
+        render: setting => { setting.addButton(b => b.setButtonText("Manage").onClick(() => this.yoofloe.configureEmail())); } },
       { name: "Workspace", heading: true, desc: "Write, edit, organize and explore Markdown with your own OpenAI key. Works independently on desktop, mobile and tablets. Yoofloe Calendar is optional." },
       { name: "Yoofloe", desc: "Discover Yoofloe apps and support at www.yoofloe.com.", aliases: ["website", "homepage", "Yoofloe"], render: setting => { setting.descEl.appendText(" "); setting.descEl.createEl("a", { text: "www.yoofloe.com", href: "https://www.yoofloe.com", attr: { target: "_blank", rel: "noopener noreferrer" } }); } },
       { name: "One workspace", desc: "Use the sparkle ribbon, note header, note menu, or Yoofloe: Open command. Closing the panel keeps your draft and result.", aliases: ["Yoofloe", "notes", "data scope", "permissions", "request limit"],
