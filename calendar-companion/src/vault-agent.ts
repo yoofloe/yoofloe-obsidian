@@ -6,6 +6,7 @@ import { agentTools } from "./agent-protocol";
 import { generatedPath, generatedExtension, readGeneratedFiles, type GeneratedFile } from "./generated-files";
 import { sourceList, withSources, type WebSource } from "./research";
 import { selectionText, type SelectionReference } from "./selection-reference";
+import { InputIssue } from "./input-issue";
 import { VaultReviewInterrupted, type ReviewVaultChanges, type VaultChange } from "./vault-change-review";
 export interface AgentFile { identity: object; path: string; title: string; size: number }
 export interface ReadCoverage { path: string; selection: boolean; read: number; total: number }
@@ -158,14 +159,19 @@ export class VaultAgent {
   }
   private async read(ref: Ref): Promise<string> {
     this.guard(); if (!this.allowedRef(ref, "read")) throw Error("This note is outside the permitted data scope.");
-    const text = await this.host.read(ref.file); this.guard(); if (text === null) throw Error("The note was renamed, deleted or replaced.");
+    const text = await this.host.read(ref.file); this.guard();
+    if (text === null) {
+      if (ref.provided) throw new InputIssue("referenceMissing");
+      if (ref.file.path === this.policy.sourcePath) throw new InputIssue("sourceMissing");
+      throw Error("The note was renamed, deleted or replaced.");
+    }
     return text;
   }
   async addReference(reference: SelectionReference) {
     this.guard();
-    if (!validTaskPath(this.policy, reference.path)) throw Error("This reference is outside the permitted note paths.");
+    if (!validTaskPath(this.policy, reference.path)) throw new InputIssue("referenceExcluded");
     const file = agentFileAt(this.host, reference.path);
-    if (!file) throw Error("The reference note is unavailable.");
+    if (!file) throw new InputIssue("referenceMissing");
     const id = `S${this.next++}`;
     const range = reference.quote ? { from: 0, to: reference.quote.length } : { from: reference.from, to: reference.to };
     const ref: Ref = { file, provided: { ...reference }, allowedRange: range };
@@ -176,7 +182,11 @@ export class VaultAgent {
       const note = this.reference(file);
       return this.refs.get(note)?.allowedRange ? excerpt : { ...excerpt, note_reference: note };
     }
-    catch (error) { this.refs.delete(id); throw error; }
+    catch (error) {
+      this.refs.delete(id);
+      if (error instanceof InputIssue && error.kind === "credential") throw new InputIssue("referenceCredential");
+      throw error;
+    }
   }
   private async excerpt(ref: Ref, fromLine = 1, throughLine = 0, cursor?: number, expectedVersion?: string, initialNote = false) {
     const document = await this.read(ref), version = await inputDigest(document), original = ref.provided?.quote ?? document;
@@ -235,8 +245,8 @@ export class VaultAgent {
   }
   async initialContext(deferNoteRead = false): Promise<unknown> {
     const source = this.refs.get("N1");
-    if (this.policy.sourcePath && !source) throw Error("The attached note is unavailable. Open it again or choose another note before sending.");
-    if (source && !this.allowedRef(source, "read")) throw Error("The attached note is outside the permitted data scope.");
+    if (this.policy.sourcePath && !source) throw new InputIssue("sourceMissing");
+    if (source && !this.allowedRef(source, "read")) throw new InputIssue("sourceExcluded");
     if (source && (deferNoteRead || [...this.refs.values()].some(ref => ref.provided && ref.file.identity === source.file.identity && ref.file.path === source.file.path)))
       return { reference: "N1", path: source.file.path, title: source.file.title, note: "Read N1 as needed within Access settings. The note body has not been included automatically." };
     if (source) return await this.excerpt(source, 1, 0, undefined, undefined, true);

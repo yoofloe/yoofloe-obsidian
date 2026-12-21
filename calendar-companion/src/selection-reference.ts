@@ -1,4 +1,5 @@
 import { safeOutbound, vaultPath } from "./agent-policy";
+import { InputIssue } from "./input-issue";
 import { inputDigest } from "./question-input";
 
 export interface SelectionReference {
@@ -62,9 +63,9 @@ export async function captureSelectionReference(path: string, document: string, 
 }
 
 export async function selectionText(reference: SelectionReference, document: string, version?: string): Promise<string> {
-  if (reference.needsReview) throw Error("Review this reference before sending, or remove it from the request.");
+  if (reference.needsReview) throw new InputIssue("review");
   if (reference.version !== (version ?? await inputDigest(document)) || reference.from < 0 || reference.to > document.length)
-    throw Error("The reference changed. Refresh the selection before sending.");
+    throw new InputIssue(reference.wholeNote ? "noteChanged" : "selectionChanged");
   return reference.quote ?? document.slice(reference.from, reference.to);
 }
 

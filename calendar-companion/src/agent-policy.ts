@@ -1,3 +1,5 @@
+import { InputIssue } from "./input-issue";
+
 export type WorkScope = "current" | "folder" | "vault";
 export type WriteScope = WorkScope | "new";
 export type WorkMode = "ask" | "edit" | "organize" | "all";
@@ -41,7 +43,7 @@ export function containsCredential(text: string): boolean {
   return /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}|\bAIza[A-Za-z0-9_-]{25,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i.test(text);
 }
 export function safeOutbound(text: string): string {
-  if (containsCredential(text)) throw Error("A possible API key or private key was found. This material was not sent. Remove it or choose other notes.");
+  if (containsCredential(text)) throw new InputIssue("credential");
   return text;
 }
 export function closedObject(value: unknown, fields: readonly string[]): asserts value is Record<string, unknown> {

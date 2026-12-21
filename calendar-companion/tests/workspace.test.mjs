@@ -598,6 +598,132 @@ test('a selection reference guides an edit while its scope remains governed by A
  f.work.removeReference();assert.equal(f.work.reference,null);assert.equal(f.work.source.path,'A.md');
  assert.equal(f.work.canRestoreReference,true);f.work.restoreReference();assert(f.work.reference);
 });
+test('a key inside a selection can be removed locally without falling back to the full note', async () => {
+  const f = fixture(), w = f.work;
+  const file = await f.host.create('Study.md', 'sk-' + 'X'.repeat(26));
+  await w.initialize();
+  await w.newTask({path:file.path, selection:{from:0,to:file.text.length}, selectionVersion:await inputDigest(file.text)});
+  w.setPrompt('New topic');
+  await assert.rejects(w.estimateRequest(), {kind:'referenceCredential'});
+  w.removeReference();
+  await w.review();
+  assert.equal(JSON.parse(w.preview).current_note.text, undefined);
+  assert(!w.preview.includes(file.text));
+  assert.equal(f.calls(), 0);
+  assert.equal(f.keyReads(), 0);
+});
+
+test('Calendar proposal estimates keep invalid folder guidance visible before submission', async () => {
+  const f = fixture(), w = f.work;
+  await w.initialize();
+  w.excluded = '../outside';
+  for (const controller of [w.calendarChanges, w.workspaceCalendarChanges]) {
+    Object.defineProperty(controller, 'enabled', { value: true, configurable: true });
+    await assert.rejects(w.estimateRequest(), {kind:'folders'});
+    Object.defineProperty(controller, 'enabled', { value: false, configurable: true });
+  }
+  assert.equal(f.calls(), 0);
+  assert.equal(f.keyReads(), 0);
+});
+
+test('a stale selection stops before sending and removing it keeps the draft and defers the note body', async () => {
+  const f = fixture(), w = f.work;
+  const file = await f.host.create('Study.md', 'First line\nOriginal');
+  await w.initialize();
+  await w.newTask({ path: file.path, selection: { from: 11, to: 19 }, selectionVersion: await inputDigest(file.text) });
+  file.text += '\nNew material';
+  w.setPrompt('다른 주제로 넘어갈게요');
+  await assert.rejects(w.estimateRequest(), { kind: 'selectionChanged' });
+  await w.run();
+  assert.equal(w.draftIssue.kind, 'selectionChanged');
+  const revision = w.referenceRevision;
+  w.removeReference();
+  assert.equal(w.draftIssue, undefined);
+  assert.equal(w.message, '');
+  assert.equal(w.prompt, '다른 주제로 넘어갈게요');
+  assert.equal(w.source.path, file.path);
+  assert.equal(w.referenceRevision, revision + 1);
+  assert((await w.estimateRequest()).estimated > 0);
+  await w.review();
+  const preview = JSON.parse(w.preview);
+  assert.equal(preview.selected_reference, undefined);
+  assert.equal(preview.current_note.text, undefined);
+  w.restoreReference();
+  await assert.rejects(w.estimateRequest(), { kind: 'selectionChanged' });
+  await assert.rejects(w.estimateRequest(true), { kind: 'selectionChanged' });
+  assert.equal(f.keyReads(), 0);
+  assert.equal(f.calls(), 0);
+});
+
+test('latest whole note is captured only when explicitly refreshed, then revalidated before sending', async () => {
+  const f = fixture(), w = f.work;
+  const file = await f.host.create('Study.md', 'Original');
+  await w.initialize();
+  await w.newTask({ path: file.path, selection: { from: 0, to: 4 }, selectionVersion: await inputDigest(file.text) });
+  w.setPrompt('Summarize');
+  assert(await w.useWholeNoteReference());
+  file.text = 'Revised note';
+  await assert.rejects(w.estimateRequest(), { kind: 'noteChanged' });
+  assert(await w.useWholeNoteReference());
+  assert.equal(await w.readReference(), file.text);
+  assert.equal(w.prompt, 'Summarize');
+  assert.equal(w.readScope, 'current');
+  assert.equal(w.writeScope, 'current');
+  assert((await w.estimateRequest()).estimated > 0);
+  file.text += ' changed again';
+  await w.run();
+  assert.equal(w.draftIssue.kind, 'noteChanged');
+  assert.equal(f.calls(), 0);
+  assert.equal(f.keyReads(), 0);
+});
+
+test('an old refresh cannot overwrite a removed selection or attach a replacement file at the same path', async () => {
+  for (const replace of [false, true]) {
+    const f = fixture(), w = f.work;
+    const file = await f.host.create('Note.md', 'Original');
+    await w.initialize();
+    await w.newTask({ path: file.path, selection: { from: 1, to: 4 }, selectionVersion: await inputDigest(file.text) });
+    const ref = w.reference, version = w.referenceRevision, gate = deferred();
+    f.host.read = () => gate.promise;
+    const pending = w.useWholeNoteReference(ref, version);
+    if (replace) await f.host.create('Note.md', 'Replacement');
+    else w.removeReference();
+    gate.resolve(file.text);
+    assert.equal(await pending, false);
+    assert.equal(w.reference, replace ? ref : null);
+    if (!replace) assert.equal(await w.useWholeNoteReference(ref, version), false);
+    assert.equal(f.calls(), 0);
+  }
+});
+
+test('local preview distinguishes protected and missing references, connected notes, paths and secrets', async () => {
+  const f = fixture(), w = f.work;
+  const file = await f.host.create('Private/Study.md', 'Original');
+  await w.initialize();
+  await w.newTask({ path: file.path, selection: { from: 0, to: 4 }, selectionVersion: await inputDigest(file.text) });
+  w.excluded = 'Private';
+  let reads = 0;
+  f.host.read = async file => { reads++; return file.text; };
+  await assert.rejects(w.estimateRequest(), { kind: 'referenceExcluded' });
+  await assert.rejects(w.useWholeNoteReference(), { kind: 'referenceExcluded' });
+  assert.equal(reads, 0);
+  w.excluded = '';
+  f.files.delete(file.path);
+  await assert.rejects(w.estimateRequest(), { kind: 'referenceMissing' });
+  w.removeReference();
+  await assert.rejects(w.estimateRequest(), { kind: 'sourceMissing' });
+  await f.host.create(file.path, 'Original');
+  w.excluded = 'Private';
+  await assert.rejects(w.estimateRequest(), { kind: 'sourceExcluded' });
+  w.excluded = '../outside';
+  await assert.rejects(w.estimateRequest(), { kind: 'folders' });
+  w.excluded = '';
+  w.setPrompt('sk-' + 'X'.repeat(24));
+  await assert.rejects(w.estimateRequest(), { kind: 'credential' });
+  assert.equal(f.calls(), 0);
+  assert.equal(f.keyReads(), 0);
+});
+
 test('sending a quote lets the task read before and after it and find another permitted note', async () => {
   const f = fixture();
   const source = await f.host.create('Allowed/Plan.md', '# Before\nEarlier detail\n# Focus\nSelected paragraph\n# After\nLater detail');
@@ -654,6 +780,7 @@ test('sending a quote lets the task read before and after it and find another pe
 test('an invalid saved selection requires reference review before it can be sent',async()=>{
  const f=fixture();await f.host.create('A.md','Synthetic');f.options.storage.load=async()=>({source:'A.md',selection:{from:0,to:4},selectionVersion:'invalid'});
  await f.work.initialize();assert.equal(f.work.reference.needsReview,true);
+ await assert.rejects(f.work.estimateRequest(), { kind: 'review' });
  f.work.setPrompt('Explain');await f.work.run();assert.equal(f.calls(),0);assert.match(f.work.message,/Review this reference/);
  f.work.removeReference();assert.equal(f.work.reference,null);assert.equal(f.work.source.path,'A.md');
 });
@@ -982,6 +1109,97 @@ test('after accepting the switch the next model input and reviewed write both ta
   assert.equal(requests,2);
   assert.equal(f.files.get('Work.md').text,'Reviewed edit');
   assert.equal(f.files.get('Study/Old.md').text,'Old note');
+});
+
+test('switching notes resolves a stale reference without replacing the draft or silently changing folder access', async () => {
+  for (const keep of [false, true]) {
+    const f = await outsideFolder(), w = f.work;
+    await f.host.create('Study/Next.md', 'New text');
+    w.bind({ path: 'Study/Next.md' });
+    const ref = { id: crypto.randomUUID(), path: w.source.path, version: 'a'.repeat(64), from: 0, to: 4, firstLine: 1, lastLine: 1 };
+    assert(w.setReference(ref));
+    const image = { id: crypto.randomUUID(), name: 'Page.png', extension: 'png', kind: 'image', mime: 'image/png',
+      bytes: 10, sha256: 'a'.repeat(64), referenceId: ref.id };
+    const other = { ...image, name: 'Other.png', id: crypto.randomUUID(), referenceId: undefined };
+    w.attachments = [image, other];
+    const choice = w.noteGuide(w.nextSource).choice;
+    assert.equal(choice.scopeChoice, false);
+    assert.equal(choice.previous.id, ref.id);
+    assert(choice.apply(!keep));
+    assert.equal(w.source.path, 'Study/Next.md');
+    assert.equal(w.nextSource, null);
+    assert.equal(w.prompt, 'Keep this draft');
+    assert.equal(w.readScope, 'folder');
+    assert.equal(w.writeScope, 'folder');
+    assert.deepEqual(w.attachments, keep ? [image, other] : [other]);
+    if (keep) await assert.rejects(w.estimateRequest(), {kind:'selectionChanged'});
+    else {
+      assert.equal(w.reference, null);
+      await w.review();
+      assert.equal(JSON.parse(w.preview).current_note.text, 'New text');
+      assert.equal(w.canRestoreReference, true);
+    }
+    assert.equal(f.calls(), 0);
+    assert.equal(f.keyReads(), 0);
+  }
+});
+
+test('a stale note dialog cannot remove a new reference or its images even on an allowed path', async () => {
+  for (const change of [
+    (f, ref) => f.work.setReference({...ref, id: crypto.randomUUID(), from: 1}),
+    f => { f.files.get('Work.md').identity = {}; },
+    f => { f.work.attachments.push({ id: crypto.randomUUID() }); },
+    f => { f.work.excluded = 'Work.md'; },
+    f => { f.work.busy = true; },
+  ]) {
+    const f = await outsideFolder(), w = f.work;
+    w.readScope = 'vault';
+    const ref = {id:crypto.randomUUID(),path:w.source.path,version:'a'.repeat(64),from:0,to:4,firstLine:1,lastLine:1};
+    assert(w.setReference(ref));
+    const choice = w.noteGuide(w.nextSource).choice;
+    assert.equal(choice.edit, false);
+    assert.equal(choice.scopeChoice, false);
+    change(f, ref);
+    const before = w.reference;
+    assert.equal(choice.apply(true), false);
+    assert.equal(w.reference, before);
+    assert.equal(w.source.path, 'Study/Old.md');
+    assert.equal(w.writeScope, 'folder');
+    assert.equal(f.calls(), 0);
+  }
+});
+
+test('switching notes cannot replace a hidden draft reference while a queued message is being edited', async () => {
+  const {work:w} = await outsideFolder();
+  w.readScope = 'vault';
+  const ref = {id:crypto.randomUUID(),path:w.source.path,version:'a'.repeat(64),from:0,to:4,firstLine:1,lastLine:1};
+  w.setReference(ref);
+  const id = crypto.randomUUID();
+  w.followUps = [{ id, text: 'Follow up', status: 'review', context: { reference: null, attachments: [] },
+    access: { signature: 'saved', target: w.source.path, read: 'vault', write: 'folder' } }];
+  assert(w.editFollowUp(id));
+  assert.equal(w.reference, null);
+  assert.equal(w.attachNote(w.nextSource), false);
+  assert.match(w.noteSwitchBlock, /Queue/);
+  w.closeFollowUpEdit();
+  assert.equal(w.noteGuide(w.nextSource).choice.previous.id, ref.id);
+  assert.equal(w.prompt, 'Keep this draft');
+});
+
+test('a folder switch can remove the prior selection with one explicit choice, keeping Ask only', async () => {
+  const f = await outsideFolder(), w = f.work;
+  w.mode = 'ask';
+  w.setReference({ id: crypto.randomUUID(), path: w.source.path, version: 'a'.repeat(64), from: 0, to: 4, firstLine: 1, lastLine: 1 });
+  const choice = w.noteGuide(w.nextSource).choice;
+  assert(choice.scopeChoice && choice.previous && !choice.edit);
+  assert(choice.apply(true));
+  assert.equal(w.readScope, 'current');
+  assert.equal(w.writeScope, 'folder');
+  assert.equal(w.mode, 'ask');
+  assert.equal(w.reference, null);
+  assert.equal(w.source.path, 'Work.md');
+  assert.equal(w.prompt, 'Keep this draft');
+  assert.equal(f.calls(), 0);
 });
 
 test('the folder guide looks up only its target once on open and once on confirmation', async () => {

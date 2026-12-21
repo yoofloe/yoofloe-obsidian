@@ -19,6 +19,7 @@ import { selectionLabel } from "./selection-reference";
 import { ReferenceModal } from "./reference-modal";
 import { budgetLabel } from "./input-budget";
 import { InputBudgetModal } from "./input-budget-modal";
+import { showInputRecovery } from "./input-recovery-view";
 import { calendarChangeCard, calendarChangeToggle, workspaceCalendarChangeToggle } from "./calendar-change-view";
 import { renderCalendarWorkspacePanel } from "./calendar-workspace-panel";
 import { renderChronoHudPanel } from "./chronohud-panel";
@@ -113,7 +114,7 @@ export class YoofloeAiView extends ItemView {
     this.contentEl.classList.add("yoofloe-ai"); this.unsubscribe = this.work.subscribe(change => {
       if (this.selectingText || this.chatCopy.selection()) { this.pendingRender = true; this.refreshComposer(); return; }
       if (change === "progress" || this.composing || this.followUpFocused()) {
-        if (change === "state") this.pendingRender = true;
+        if (change === "state") { this.pendingRender = true; this.scheduleBudget(); }
         this.refreshProgress();
       } else this.render();
     });
@@ -157,28 +158,52 @@ export class YoofloeAiView extends ItemView {
     const win = this.contentEl.ownerDocument.defaultView; if (!win) return;
     win.clearTimeout(this.saveTimer); this.saveTimer = win.setTimeout(() => { void this.work.persist().catch(() => new Notice("The draft could not be saved locally. Keep this view open.")); }, 400);
   }
-  private scheduleBudget(): void {
+  private showInputIssue(panel: HTMLElement, error: unknown, followUp: boolean): void {
+    showInputRecovery(panel, this.app, this.work, error, followUp, {
+      ...this.guideActions,
+      retry: () => this.scheduleBudget(0),
+      focusDraft: () => {
+        const field = this.contentEl.querySelector<HTMLTextAreaElement>(followUp ? ".y-ai-follow-up-input" : ".y-ai-primary-prompt");
+        field?.focus({ preventScroll: true });
+      },
+    });
+    this.refreshComposer();
+  }
+  private scheduleBudget(delay = 350): void {
     const win = this.contentEl.ownerDocument.defaultView;
     if (!win) return;
     win.clearTimeout(this.budgetTimer);
     const epoch = ++this.budgetEpoch;
     this.budgetTimer = win.setTimeout(() => {
       const button = this.contentEl.querySelector<HTMLButtonElement>(".y-ai-input-budget");
-      if (!button || this.composing || !this.work.ready) return;
+      const panel = this.contentEl.querySelector<HTMLElement>(".y-ai-input-fix");
+      if (!button || !panel || this.composing || !this.work.ready) return;
       const followUp = this.showFollowUp;
+      const revision = this.work.referenceRevision;
+      const current = () => epoch === this.budgetEpoch && button.isConnected && this.work.current &&
+        followUp === this.showFollowUp && revision === this.work.referenceRevision;
       void this.work.estimateRequest(followUp).then(budget => {
-        if (epoch !== this.budgetEpoch || !button.isConnected) return;
+        if (!current()) return;
+        if (!followUp && this.work.draftIssue) this.work.clearDraftIssue();
+        if (!panel.hidden) {
+          const focused = panel.contains(panel.ownerDocument.activeElement);
+          panel.hidden = true;
+          panel.removeAttribute("data-blocked");
+          panel.removeAttribute("aria-busy");
+          delete panel.dataset.issue;
+          panel.empty();
+          this.refreshComposer();
+          if (focused) this.contentEl.querySelector<HTMLTextAreaElement>(followUp ? ".y-ai-follow-up-input" : ".y-ai-primary-prompt")?.focus({ preventScroll: true });
+        }
         button.setText((followUp ? "Follow-up · " : "") + budgetLabel(budget));
         button.onclick = () => new InputBudgetModal(this.app, budget, this.work.task?.usage ?? { input: 0, output: 0 }).open();
         setTooltip(button, "Estimated input size. Click for details.");
       }).catch(error => {
-        if (epoch !== this.budgetEpoch || !button.isConnected) return;
-        button.setText("Review input");
-        const message = error instanceof Error ? error.message : "The input preview is unavailable.";
-        button.onclick = () => new Notice(message);
-        setTooltip(button, message);
+        if (!current()) return;
+        button.onclick = null;
+        this.showInputIssue(panel, error, followUp);
       });
-    }, 350);
+    }, delay);
   }
   private button(el: HTMLElement, text: string, action: () => void, disabled = false, cls = ""): HTMLButtonElement {
     const b = el.createEl("button", { text, cls, attr: { type: "button" } }); b.disabled = disabled; b.addEventListener("click", action); return b;
@@ -218,7 +243,11 @@ export class YoofloeAiView extends ItemView {
     select.addEventListener("change", () => { change(select.value as T); this.work.preview = ""; this.saveSoon(); }); return select;
   }
   private actionReady(): boolean {
-    const w = this.work; return !w.busy && !w.modelSaving && !w.addingAttachments && !w.savingReviewEdits && w.ready && w.configured && !w.limitProblem && (w.canContinue ? w.canResumeWithLimit : w.hasDraft);
+    const w = this.work; return !w.busy && !w.modelSaving && !w.addingAttachments && !w.savingReviewEdits && w.ready && w.configured && !w.limitProblem && (w.canContinue ? w.canResumeWithLimit : w.hasDraft && !this.inputBlocked());
+  }
+  private inputBlocked(mode?: string): boolean {
+    const block = this.contentEl.querySelector<HTMLElement>(".y-ai-input-fix")?.dataset.blocked;
+    return block === "all" || block === "queue" && mode === "queue";
   }
   private get settingsExpanded(): boolean { return this.layout === "settings"; }
   private showLayout(section: ViewLayout): void {
@@ -247,7 +276,16 @@ export class YoofloeAiView extends ItemView {
     access.scrollIntoView({ block: "start" });
     access.querySelector("summary")?.focus({ preventScroll: true });
   }
-  private readonly guideActions = { access: () => this.showAccess(), choose: () => this.options.chooseNote() };
+  private showTrashReview(): void {
+    this.showLayout("settings");
+    const card = this.contentEl.querySelector<HTMLElement>(".y-ai-trash-review");
+    card?.scrollIntoView({ block: "nearest" });
+    card?.focus({ preventScroll: true });
+  }
+  private readonly guideActions = {
+    access: () => this.showAccess(), choose: () => this.options.chooseNote(), trash: () => this.showTrashReview(),
+    task: () => this.contentEl.querySelector<HTMLElement>(".y-ai-review-bar:not([hidden]), .y-ai-composer-controls")?.focus(),
+  };
   private howToAsk(): void {
     showRequestGuide(this.app, this.work, this.guideActions, text => {
       const input = this.contentEl.querySelector<HTMLTextAreaElement>(".y-ai-primary-prompt");
@@ -323,7 +361,7 @@ export class YoofloeAiView extends ItemView {
             .onClick(() => useOpenedNote(this.app, w, candidate, this.guideActions)));
         }
         const budget = this.contentEl.querySelector<HTMLButtonElement>(".y-ai-input-budget");
-        if (budget && !budget.getClientRects().length) menu.addItem(item => item.setTitle(budget.textContent || "Input size details")
+        if (budget?.onclick && !budget.getClientRects().length) menu.addItem(item => item.setTitle(budget.textContent || "Input size details")
           .setIcon("calculator").setDisabled(!budget.onclick).onClick(() => budget.click()));
         this.addCompactAttachmentActions(menu);
         menu.addSeparator();
@@ -392,10 +430,14 @@ export class YoofloeAiView extends ItemView {
         const label = candidate.selection ? "Use selection" : "Use opened note";
         const use = this.button(row, "", () => useOpenedNote(this.app, w, candidate, this.guideActions), false, "y-ai-use-opened");
         use.setAttribute("aria-label", `${label} · ${candidate.path}`);
-        if (w.noteSwitchBlock) use.addClass("is-locked");
+        if (w.noteSwitchBlock) {
+          use.addClass("is-locked");
+          use.setAttribute("aria-haspopup", "dialog");
+          use.setAttribute("aria-label", `${label} · ${candidate.path}. ${w.noteSwitchBlock}`);
+        }
         setIcon(use.createSpan({ cls: "y-ai-use-symbol", attr: { "aria-hidden": "true" } }), candidate.selection ? "text-select" : "file-input");
         use.createSpan({ cls: "y-ai-use-label", text: label });
-        setTooltip(use, w.noteSwitchBlock || `${label} · ${candidate.path}`);
+        setTooltip(use, w.noteSwitchBlock ? `${candidate.path} · ${w.noteSwitchBlock}` : `${label} · ${candidate.path}`);
       }
       const search = this.toolbarButton(row, "Search conversations", "search");
       search.classList.add("y-ai-search-trigger");
@@ -975,6 +1017,7 @@ export class YoofloeAiView extends ItemView {
   }
   private statusFeedback(): string {
     const w = this.work;
+    if (w.draftIssue && !w.busy && !this.settingsExpanded && !this.showFollowUp) return "";
     const feedback = w.task?.workingInBackground ? "Working in background" : w.busy && w.task?.busy ? w.task.message : w.message;
     if (this.settingsExpanded || this.chatQuery) return feedback;
     const latest = w.chat.at(-1);
@@ -1167,12 +1210,7 @@ export class YoofloeAiView extends ItemView {
       });
     } else if (!proposal && trash) {
       bar.createSpan({ text: `${trash} note${trash === 1 ? "" : "s"} pending · nothing moved` });
-      this.button(bar, "Review Trash", () => {
-        this.showLayout("settings");
-        const card = this.contentEl.querySelector<HTMLElement>(".y-ai-trash-review");
-        card?.scrollIntoView({ block: "nearest" });
-        card?.focus({ preventScroll: true });
-      });
+      this.button(bar, "Review Trash", () => this.showTrashReview());
       this.button(bar, "Keep notes", () => { if (bar.isConnected) w.dismissTrash(); });
     }
     if (!proposal) return;
@@ -1244,7 +1282,7 @@ export class YoofloeAiView extends ItemView {
     el.querySelectorAll<HTMLButtonElement>(".y-ai-submit-follow-up").forEach(submit => {
       const mode = submit.dataset.followUp;
       submit.classList.toggle("mod-cta", mode === w.followUpDefault);
-      submit.disabled = w.calendarDraftActive || w.modelSaving || w.followUpSaving || w.addingAttachments || !w.followUpDraft.trim() || w.stopping ||
+      submit.disabled = w.calendarDraftActive || w.modelSaving || w.followUpSaving || w.addingAttachments || !w.followUpDraft.trim() || w.stopping || this.inputBlocked(mode) ||
         w.followUps.length >= FOLLOW_UP_LIMIT && !w.editingFollowUpId || mode === "steer" && !w.canSteer;
     });
     this.composerOptions.fitLabels();
@@ -1507,7 +1545,7 @@ export class YoofloeAiView extends ItemView {
     toolbar.classList.toggle("is-search-open", this.searchOpen && !this.settingsExpanded && !this.libraryOpen);
     this.workspaceHeader(toolbar, chatId);
     const jump = this.chatTools(toolbar, messagesId);
-    el.createDiv({ cls: "y-ai-review-bar", attr: { hidden: "" } });
+    el.createDiv({ cls: "y-ai-review-bar", attr: { hidden: "", tabindex: "-1" } });
     this.refreshEditReview();
     const chatPanel = el.createEl("section", { cls: "y-ai-chat-panel", attr: { id: chatId, role: "tabpanel", "aria-labelledby": this.tabId("chat") } });
     chatPanel.hidden = this.settingsExpanded;
@@ -1677,6 +1715,7 @@ export class YoofloeAiView extends ItemView {
     const prompt = compose.createEl("textarea", { text: w.prompt, cls: "y-ai-primary-prompt", attr: { rows: "2", "aria-label": "Ask", placeholder: "Ask…" } });
     prompt.disabled = w.settingsLocked && !w.addingAttachments; prompt.maxLength = 32000;
     const controls = dock.createDiv({ cls: `y-ai-row y-ai-composer-controls${followUp ? " y-ai-follow-up-controls" : ""}${w.busy ? " y-ai-running-controls" : ""}` });
+    controls.tabIndex = -1;
     const picker = controls.createEl("input", { attr: { type: "file", multiple: "", "aria-label": "Choose attachments" } }); picker.hidden = true;
     picker.addEventListener("change", () => { const files = Array.from(picker.files ?? []); picker.value = ""; void w.addAttachments(files, undefined, undefined, followUp); });
     const attach = this.button(controls, "", () => picker.click(), !w.canChangeReference || w.addingAttachments, "y-ai-attach clickable-icon"); attach.setAttribute("aria-label", "Attach images, files or audio"); setTooltip(attach, ATTACHMENT_LIMIT_LABEL); setIcon(attach, "plus");
@@ -1702,6 +1741,11 @@ export class YoofloeAiView extends ItemView {
     setIcon(addMessage, "message-square-plus");
     const run = this.button(controls, "", () => { if (w.busy) w.stop(); else { prompt.blur(); void w.run(); } }, false, "y-ai-send");
     this.apiDisclosure(dock);
+    const fix = dock.createDiv({ cls: "y-ai-input-fix", attr: { hidden: "", id: chatId + "-input-fix" } });
+    const field = followUp ? compose.querySelector(".y-ai-follow-up-input") : prompt;
+    field?.setAttribute("aria-describedby", fix.id);
+    field?.addEventListener("focus", () => { if (!fix.hidden) this.scheduleBudget(0); });
+    if (!followUp && !w.busy && w.draftIssue) this.showInputIssue(fix, w.draftIssue, false);
     const hints = dock.createDiv({ cls: "y-ai-draft-hints" });
     const budget = hints.createEl("button", { text: "Estimating input…", cls: "y-ai-input-budget", attr: { "aria-label": "Input size details" } });
     budget.type = "button";
@@ -1712,6 +1756,7 @@ export class YoofloeAiView extends ItemView {
         else if (w.limitProblem) this.showAccess();
         else this.howToAsk();
       }, false, "y-ai-how-to-ask");
+      hints.classList.toggle("y-ai-setup-needed", !w.configured || !!w.limitProblem);
       if (!w.limitProblem || !w.configured) help.setAttribute("aria-haspopup", "dialog");
       if (w.limitProblem && w.configured) setTooltip(help, w.limitProblem);
     }
