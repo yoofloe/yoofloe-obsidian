@@ -28,6 +28,7 @@ import { conversationContext, readCheckpoint, validContextScope, type Conversati
 import { findOpenAiModel } from "./openai-models";
 import { captureSelectionReference, readSelectionReference, sameReference, selectionText, type ReferenceSnapshot, type SelectionReference } from "./selection-reference";
 import { estimateInput, type InputBudget } from "./input-budget";
+import { InputIssue } from "./input-issue";
 import { agentTools, parseAgentReply } from "./agent-protocol";
 import { backgroundEnvelope, isBackgroundPending, readResponseReceipts, type AndroidRecovery, type SavedResponseReceipt } from "./background-response";
 import { CalendarChangeController } from "./calendar-change-controller";
@@ -114,6 +115,12 @@ export class AiWorkspace {
   private deferNoteRead = false;
   private removedReference: { reference: SelectionReference; attachments: Attachment[]; followUpAttachments: Attachment[]; deferNoteRead: boolean } | null = null;
   private referenceEpoch = 0;
+  private failedInput?: InputIssue;
+  get draftIssue() { return this.failedInput?.message === this.message ? this.failedInput : undefined; }
+  clearDraftIssue(): void {
+    if (this.draftIssue) this.message = "";
+    this.failedInput = undefined;
+  }
   autoAttachNote = true;
   mode: WorkMode = "edit";
   readScope: WorkScope = "current";
@@ -498,6 +505,7 @@ export class AiWorkspace {
     this.previous = []; this.chat = []; this.task = null; this.agent = null; this.activeChatId = null;
     this.activeQueueId = null; this.activeAccess = null; this.stopRequested = false;
     this.attachments = readAttachments(saved.attachments);
+    this.failedInput = undefined;
     this.reference = readSelectionReference(saved.reference);
     this.deferNoteRead = saved.deferNoteRead === true;
     this.removedReference = null; this.referenceEpoch++;
@@ -1175,22 +1183,29 @@ export class AiWorkspace {
     if (this.busy) return "This task is using its original note. Wait for it to finish or choose Stop before switching.";
     if (this.settingsLocked || this.followUpSaving) return "Wait for the pending operation to finish, then choose the note again.";
     if (this.agent?.pendingTrash.length) return "Review the pending Trash proposal in Settings before connecting another note.";
+    if (this.editingFollowUpId) return "Save the queued message with Queue or close its editor before switching notes.";
     return "";
   }
   /** A short-lived choice bound to the exact note, conversation and permissions displayed to the user. */
   noteGuide(source: WorkspaceSource) {
     const access = this.noteAccess(source.path);
     const { kind, identity } = access;
-    if (!identity || kind !== "read-folder" && kind !== "write-folder" || this.noteSwitchBlock ||
-        source !== this.nextSource && source !== this.source) return { access, choice: null };
+    const connected = source === this.source;
+    const scopeChoice = kind === "read-folder" || connected && kind === "write-folder";
+    const previous = !connected && !source.selection && this.reference && this.reference.path !== source.path ? this.reference : null;
+    if (!identity || !scopeChoice && !previous || this.noteSwitchBlock ||
+        source !== this.nextSource && !connected) return { access, choice: null };
     const snapshot = () => JSON.stringify([this.library.active, this.source, this.nextSource, this.mode, this.readScope,
-      this.writeScope, this.outputFolder, this.excluded, this.reviewEdits, this.referenceEpoch, this.runEpoch]);
-    const before = snapshot(), connected = source === this.source;
-    const apply = (): boolean => {
+      this.writeScope, this.outputFolder, this.excluded, this.reviewEdits, this.referenceEpoch, this.runEpoch,
+      this.editingFollowUpId, this.attachments.map(item => item.id), this.followUpAttachments.map(item => item.id)]);
+    const before = snapshot();
+    const apply = (removePrevious = false): boolean => {
       if (this.noteSwitchBlock || (connected ? this.source : this.nextSource) !== source || snapshot() !== before) return false;
-      return this.connectNote(source, identity);
+      if (previous && previous !== this.reference) return false;
+      return this.connectNote(source, { identity, scopeChoice, removePrevious: !!previous && removePrevious });
     };
-    return { access, choice: { edit: this.mode !== "ask" && this.writeScope !== "new", apply } };
+    const edit = scopeChoice ? this.mode !== "ask" && this.writeScope !== "new" : kind === "edit";
+    return { access, choice: { edit, scopeChoice, previous, apply } };
   }
   availableNotes(): { path: string; title: string }[] {
     if (!this.current || !this.ready) return [];
@@ -1201,26 +1216,30 @@ export class AiWorkspace {
   attachNote(source: WorkspaceSource | null): boolean {
     return this.connectNote(source);
   }
-  private connectNote(source: WorkspaceSource | null, approvedIdentity?: object): boolean {
+  private connectNote(source: WorkspaceSource | null, approval?: { identity: object; scopeChoice: boolean; removePrevious: boolean }): boolean {
     if (!this.current || !this.ready) return false;
-    if (!approvedIdentity && source && sameSource(source, this.source)) return true;
+    if (!approval && source && sameSource(source, this.source) && source !== this.nextSource) return true;
     const block = this.noteSwitchBlock;
     if (block) { if (source && this.settingsLocked) this.nextSource = source; this.message = block; this.changed(); return false; }
     try {
       if (source?.selection && !/^[a-f0-9]{64}$/.test(source.selectionVersion ?? "")) throw Error("The selection is not ready. Select it again before connecting the note.");
       // Re-resolve the file once at confirmation. A replacement at the same path needs its own approval.
-      const access = source && this.inspectNote(source.path, !!approvedIdentity);
-      if (approvedIdentity && access?.identity !== approvedIdentity) return false;
+      const access = source && this.inspectNote(source.path, approval?.scopeChoice === true);
+      if (approval && access?.identity !== approval.identity) return false;
       if (access && !access.readable) throw Error(access.hint);
-      const alreadyConnected = approvedIdentity && source === this.source;
-      if (approvedIdentity) {
+      const alreadyConnected = approval && source === this.source;
+      if (approval?.scopeChoice) {
         this.readScope = "current";
         if (access?.kind === "edit") this.writeScope = "current";
       }
       this.runEpoch++; this.agent = null;
       if (source && !this.source && !this.outputFolder && !this.outputFolderChosen) this.outputFolder = source.path.includes("/") ? source.path.slice(0, source.path.lastIndexOf("/")) : "";
       if (!alreadyConnected) {
-        if (source?.selection) this.reference = readSelectionReference({ path: source.path, from: source.selection.from, to: source.selection.to, version: source.selectionVersion });
+        if (approval?.removePrevious && this.reference) this.detachReference(this.reference);
+        if (source?.selection) {
+          this.reference = readSelectionReference({ path: source.path, from: source.selection.from, to: source.selection.to, version: source.selectionVersion });
+          this.referenceEpoch++;
+        }
         this.source = source ? { path: source.path } : null;
         this.deferNoteRead = false;
         this.nextSource = null; this.autoAttachNote = source !== null;
@@ -1242,20 +1261,25 @@ export class AiWorkspace {
       if (!this.editingFollowUpId) this.attachments = this.attachments.filter(file => file.referenceId !== previous);
       this.followUpAttachments = this.followUpAttachments.filter(file => file.referenceId !== previous);
     }
+    this.clearDraftIssue();
     this.referenceEpoch++; this.reference = value; this.removedReference = null; this.preview = "";
     this.changed(); this.saveReference();
     return true;
   }
   removeReference(): void {
     if (!this.canChangeReference || !this.reference) return;
-    const id = this.reference.id;
-    this.removedReference = { reference: this.reference, attachments: this.editingFollowUpId ? [] : this.attachments.filter(file => file.referenceId === id),
+    this.detachReference(this.reference);
+    this.changed(); this.saveReference();
+  }
+  private detachReference(reference: SelectionReference): void {
+    const id = reference.id;
+    this.removedReference = { reference, attachments: this.editingFollowUpId ? [] : this.attachments.filter(file => file.referenceId === id),
       followUpAttachments: this.followUpAttachments.filter(file => file.referenceId === id), deferNoteRead: this.deferNoteRead };
     if (!this.editingFollowUpId) this.attachments = this.attachments.filter(file => file.referenceId !== id);
     this.followUpAttachments = this.followUpAttachments.filter(file => file.referenceId !== id);
     this.deferNoteRead = true;
+    this.clearDraftIssue();
     this.reference = null; this.referenceEpoch++; this.preview = "";
-    this.changed(); this.saveReference();
   }
   restoreReference(): void {
     if (!this.canRestoreReference || !this.removedReference) return;
@@ -1273,23 +1297,27 @@ export class AiWorkspace {
   }
   async readReference(reference = this.reference): Promise<string> {
     if (!reference || !this.current) throw Error("Choose a reference first.");
-    if (!validTaskPath(this.policy(), reference.path)) throw Error("The reference is outside the permitted note paths.");
+    if (!validTaskPath(this.policy(), reference.path)) throw new InputIssue("referenceExcluded");
     const host = this.options.host(() => this.current);
     const file = agentFileAt(host, reference.path);
     const text = file ? await host.read(file) : null;
-    if (text === null) throw Error("The reference note is unavailable.");
+    if (text === null) throw new InputIssue("referenceMissing");
     return selectionText(reference, text);
   }
-  async useWholeNoteReference(reference = this.reference): Promise<boolean> {
-    if (!reference || !this.canChangeReference) return false;
-    const epoch = this.referenceEpoch;
-    const host = this.options.host(() => this.current), file = agentFileAt(host, reference.path);
-    const document = file ? await host.read(file) : null;
-    if (document === null) throw Error("The reference note is unavailable.");
+  async useWholeNoteReference(reference = this.reference, expectedRevision = this.referenceEpoch): Promise<boolean> {
+    const current = () => this.canChangeReference && !this.addingAttachments && expectedRevision === this.referenceEpoch;
+    if (!reference || !current()) return false;
+    if (!validTaskPath(this.policy(), reference.path)) throw new InputIssue("referenceExcluded");
+    const host = this.options.host(current), file = agentFileAt(host, reference.path);
+    if (!file) throw new InputIssue("referenceMissing");
+    const document = await host.read(file);
+    if (!current()) return false;
+    if (document === null) throw new InputIssue("referenceMissing");
     if (!document.length) throw Error("The reference note is empty.");
     const captured = await captureSelectionReference(reference.path, document, 0, document.length);
-    if (epoch !== this.referenceEpoch || !this.current) return false;
-    return this.setReference({ ...captured, wholeNote: true });
+    if (!current() || !validTaskPath(this.policy(), reference.path) ||
+        agentFileAt(host, reference.path)?.identity !== file.identity) return false;
+    return this.setReference({ ...captured, wholeNote: true }, expectedRevision);
   }
   private async captureSourceReference(source: WorkspaceSource): Promise<void> {
     if (!source.selection) return;
@@ -1374,7 +1402,8 @@ export class AiWorkspace {
   }
   private policy(): TaskPolicy {
     const folder = this.outputFolder.trim().replace(/\/$/, ""), excluded = this.excluded.split("\n").map(s => s.trim()).filter(Boolean);
-    if (folder) vaultPath(folder, true); for (const path of excluded) vaultPath(path, true);
+    try { if (folder) vaultPath(folder, true); for (const path of excluded) vaultPath(path, true); }
+    catch { throw new InputIssue("folders"); }
     return { sourcePath: this.source?.path ?? null, folder: this.outputFolder.trim().replace(/\/$/, ""), readScope: this.readScope, writeScope: this.writeScope, mode: this.mode,
       configDir: this.options.configDir, excluded };
   }
@@ -1571,6 +1600,8 @@ export class AiWorkspace {
     this.changed();
   }
   async estimateRequest(followUp = false): Promise<InputBudget> {
+    // Calendar proposals still validate the task's folder policy before dispatch.
+    const policy = this.policy();
     if (!followUp && this.workspaceCalendarChanges.enabled) {
       const lookup = this.workspaceDraftDelivery(), tool = workspaceDraftTool(lookup);
       return estimateInput({ model: this.model.model, input: this.workspaceProposalInput(this.prompt, lookup), tools: tool ? [tool] : [] });
@@ -1580,7 +1611,7 @@ export class AiWorkspace {
     const reference = this.reference ? { ...this.reference } : null;
     const attachments = [...(followUp ? this.followUpAttachments : this.attachments)];
     const request = followUp ? this.followUpDraft : this.prompt;
-    const policy = this.policy(), agent = new VaultAgent(this.options.host(() => this.current), policy, () => this.current);
+    const agent = new VaultAgent(this.options.host(() => this.current), policy, () => this.current);
     const { input, context } = await this.prepare(agent, request, attachments, reference);
     const budget = estimateInput({
       model: this.model.model, instructions: AGENT_INSTRUCTION,
@@ -1825,6 +1856,7 @@ export class AiWorkspace {
       this.changed();
       return false;
     }
+    this.clearDraftIssue();
     this.activeDiagnostics = diagnostic;
     diagnostic?.event("prepare", "started");
     const epoch = ++this.runEpoch;
@@ -1890,6 +1922,7 @@ export class AiWorkspace {
       diagnostic?.event(task ? "conversation_save" : "prepare", epoch !== this.runEpoch ? "stopped" : "failed", {
         reason: epoch !== this.runEpoch ? "user_action" : diagnoseLocal(error, task ? "storage" : "unknown"),
       });
+      if (!task && !queued && epoch === this.runEpoch && error instanceof InputIssue) this.failedInput = error;
       this.message = epoch !== this.runEpoch ? "Stopped. No further request or file action was started." : error instanceof Error ? error.message : "The task could not finish. No automatic retry was made.";
     }
     return await this.finishRun(task, completed);

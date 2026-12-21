@@ -3,6 +3,8 @@ import { SCOPE_LABELS } from "./agent-policy";
 import type { AiWorkspace } from "./workspace";
 import { selectionLabel, type ReferenceSnapshot, type SelectionReference } from "./selection-reference";
 import { selectionImages } from "./selection-image";
+import { openReferenceNote } from "./input-recovery-view";
+import { InputIssue } from "./input-issue";
 import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from "./attachments";
 
 interface ReferenceModalOptions {
@@ -33,14 +35,22 @@ export class ReferenceModal extends Modal {
     const actions = this.contentEl.createDiv({ cls: "y-ai-reference-actions" });
     const gallery = this.contentEl.createDiv({ cls: "y-ai-reference-images" });
     const open = actions.createEl("button", { text: "Open note" });
-    open.addEventListener("click", () => { this.close(); void this.app.workspace.openLinkText(this.reference.path, ""); });
+    open.addEventListener("click", () => {
+      void openReferenceNote(this.app, this.reference.path).then(() => this.close()).catch(() => {
+        if (this.alive) state.setText("The note is unavailable. Check its location in the vault.");
+      });
+    });
+    const revision = this.work.referenceRevision;
     const whole = actions.createEl("button", { text: "Attach whole note" });
     whole.disabled = !this.work.canChangeReference || this.reference.wholeNote === true;
     whole.addEventListener("click", () => {
       whole.disabled = true;
-      void this.work.useWholeNoteReference(this.reference).then(changed => { if (changed) this.close(); })
+      void this.work.useWholeNoteReference(this.reference, revision).then(changed => {
+        if (changed) this.close();
+        else if (this.alive) state.setText("The draft changed. Reopen the reference to check it.");
+      })
         .catch(error => { if (this.alive) state.setText(error instanceof Error ? error.message : "The reference could not be updated."); })
-        .finally(() => { whole.disabled = !this.work.canChangeReference || this.reference.wholeNote === true; });
+        .finally(() => { whole.disabled = !this.work.canChangeReference || this.work.referenceRevision !== revision; });
     });
     if (snapshot) {
       text.setText(snapshot.text);
@@ -106,7 +116,17 @@ export class ReferenceModal extends Modal {
       if (!this.alive) return;
       text.setText(value);
       state.setText(`${value.length.toLocaleString()} characters · Access controls reads and edits elsewhere.`);
-    }).catch(error => { if (this.alive) state.setText(error instanceof Error ? error.message : "This reference is unavailable. Select it again in the note."); });
+    }).catch(error => {
+      if (!this.alive) return;
+      text.hidden = true;
+      createImage.disabled = true;
+      state.setText(error instanceof Error ? error.message : "This reference is unavailable. Select it again in the note.");
+      if (draft && this.reference.wholeNote && this.work.referenceRevision === revision && error instanceof InputIssue &&
+          (error.kind === "noteChanged" || error.kind === "review")) {
+        whole.setText("Refresh note");
+        whole.disabled = !this.work.canChangeReference;
+      }
+    });
   }
   onClose(): void {
     this.alive = false;

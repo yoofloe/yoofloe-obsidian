@@ -320,7 +320,9 @@ export default class YoofloeAiPlugin extends Plugin {
     }
     const work = this.workspace(); await work.initialize(); if (!this.live) return;
     if (this.sourceEpoch === epoch && this.capturingSource === null) {
-      work.bind(selected ?? this.lastSource, false, true);
+      // An explicit editor wins over a candidate restored from the previous session.
+      // Simply focusing chat must still preserve a pending choice.
+      work.bind(selected ?? this.lastSource, false, !sourceView || !selected);
       if (reference && selectionEpoch === this.selectionEpoch) work.setReference(reference, referenceRevision ?? work.referenceRevision);
     }
     let leaf = this.app.workspace.getLeavesOfType(AI_VIEW)[0];

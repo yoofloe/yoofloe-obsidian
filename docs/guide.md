@@ -46,6 +46,9 @@ For long waits, copy the diagnostics to see the last verified state. If speed ma
 Opening the first note connects it to a conversation that has no note, even when an earlier answer or unsent draft is present.
 Once a note is connected, browsing another note offers **Use opened note** above the conversation; it never silently switches the active task.
 The connected title shows the target for your next message. Earlier replies stay in the conversation.
+If there is a reference from another note, check **Include the previous reference** to keep it for comparison.
+Otherwise **Connect note** removes that reference and its images from the draft. The message stays.
+During a task, finish it or use **Stop** before switching. If a move to Trash is pending, review it first.
 If the opened note is outside the working folder, the guide names the boundary and offers **Use Current note**.
 Review the proposed permissions first. Confirming saves the new scope without moving the working folder.
 Ask only and New documents keep their existing limits. Protected and excluded notes stay blocked.
@@ -104,7 +107,12 @@ open to attach a reference. Opening Yoofloe from a selected passage works too. U
 preview the passage or create local image pages. In the preview, **Remove reference** removes the passage and its selected
 images from the next message. The restore icon in the same spot brings them back.
 References guide the task. **Access** continues to control which notes the task can read and edit, including other passages
-or notes. Open editor text, including unsaved changes, is used. Changed references require a fresh selection.
+or notes. Open editor text, including unsaved changes, is used.
+
+If the note changes after you select text, choose **Open note**, highlight the passage again, then return to chat.
+For an unrelated question, choose **Remove selection**. Your draft and connected note stay in place.
+If you attached the whole note, **Refresh note** uses its latest text. Check the draft, then press **Send**.
+
 Long passages have versioned continuation cursors and reading coverage. Queue stores each message's reference and
 attachments. A steer containing new reference material or attachments joins the next safe model request.
 

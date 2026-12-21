@@ -47,3 +47,20 @@ for(const platform of ['desktop','ios','android-tablet'])for(const declarative o
   assert(messages.some(text=>text.includes('Yoofloe Calendar is optional')));
   plugin.onunload();assert.equal(io,0);
 });
+
+test('opening chat keeps a pending choice while an explicit editor action refreshes the candidate', async () => {
+  const calls = [];
+  class Plugin { constructor(app) { this.app = app; } }
+  const sdk = { Plugin, Modal: class {}, FuzzySuggestModal: class {}, PluginSettingTab: class {},
+    ItemView: class {}, Platform: { isPhone: false } };
+  const ctx = { module: { exports: {} }, require: name => { assert.equal(name, 'obsidian'); return sdk; }, TextEncoder, TextDecoder, URL, Date };
+  vm.runInNewContext(result.outputFiles[0].text, ctx);
+  const note = { file: { path: 'Explicit.md' }, getMode: () => 'source', editor: { listSelections: () => [] } };
+  const app = { workspace: { getActiveFile: () => note.file, getActiveViewOfType: () => note,
+    getLeavesOfType: () => [{}], revealLeaf: async () => {} } };
+  const plugin = new ctx.module.exports.default(app);
+  plugin.workspace = () => ({ initialize: async () => {}, bind: (source, force, keep) => calls.push([source.path, force, keep]) });
+  await plugin.showWorkspace();
+  await plugin.showWorkspace(note);
+  assert.deepEqual(calls, [['Explicit.md', false, true], ['Explicit.md', false, false]]);
+});

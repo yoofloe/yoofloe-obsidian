@@ -40,10 +40,33 @@
 .yoofloe-ai .y-ai-connected-note svg, .yoofloe-ai .y-ai-use-symbol svg { width:16px; height:16px; }
 .yoofloe-ai .y-ai-note-name { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .yoofloe-ai .y-ai-use-opened { flex:none; color:var(--text-accent); white-space:nowrap; }
-.yoofloe-ai .y-ai-use-opened.is-locked { color:var(--text-muted); }
+.yoofloe-ai .y-ai-use-opened.is-locked { color:var(--text-warning); }
+.yoofloe-ai .y-ai-use-opened.is-locked .y-ai-use-label::before { content:"! "; font-weight:600; }
 .yoofloe-ai .y-ai-note-access { flex:none; color:var(--text-warning); font-size:var(--font-ui-smaller); }
 .yoofloe-ai .y-ai-draft-hints { display:flex; align-items:center; justify-content:space-between; gap:6px; min-width:0; }
 .yoofloe-ai .y-ai-draft-hints > button { min-width:0; overflow-wrap:anywhere; }
+.yoofloe-ai .y-ai-input-fix[hidden], .yoofloe-ai .y-ai-input-fix:not([hidden]) + .y-ai-draft-hints:not(.y-ai-setup-needed),
+.yoofloe-ai .y-ai-input-fix:not([hidden]) + .y-ai-draft-hints > .y-ai-input-budget { display:none; }
+.yoofloe-ai .y-ai-input-fix { display:flex; flex-wrap:wrap; align-items:center; gap:5px 10px; min-width:0; padding:6px 7px; border-radius:var(--radius-s); background:var(--background-secondary); font-size:var(--font-ui-small); line-height:1.4; overflow-wrap:anywhere; }
+.yoofloe-ai .y-ai-fix-copy { flex:1 1 16rem; min-width:0; }
+.yoofloe-ai .y-ai-fix-title { display:flex; flex-wrap:wrap; align-items:center; gap:0 5px; }
+.yoofloe-ai .y-ai-input-fix:lang(ko) { word-break:keep-all; }
+.yoofloe-ai .y-ai-fix-title > span:first-child { display:flex; flex:none; color:var(--text-warning); }
+.yoofloe-ai .y-ai-fix-title svg { width:15px; height:15px; }
+.yoofloe-ai .y-ai-fix-title strong { flex:0 0 auto; max-width:calc(100% - 24px); font-weight:600; }
+.yoofloe-ai .y-ai-fix-note { flex:1 1 5em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-muted); font-size:var(--font-ui-smaller); }
+.yoofloe-ai .y-ai-fix-note::before { content:"· "; }
+.yoofloe-ai .y-ai-fix-step { color:var(--text-muted); margin-top:2px; max-height:5.6em; overflow:auto; }
+.yoofloe-ai .y-ai-fix-actions { display:flex; flex-wrap:wrap; min-width:0; gap:5px; }
+.yoofloe-ai .y-ai-fix-actions > button { min-width:0; min-height:var(--y-ai-tool-size); padding:3px 8px; font-size:inherit; }
+.yoofloe-ai .y-ai-fix-actions > button:focus-visible { outline:2px solid var(--text-normal); outline-offset:-2px; }
+.yoofloe-ai.y-ai-tiny .y-ai-input-fix { padding:2px 4px; max-height:34vh; overflow:auto; }
+.yoofloe-ai.y-ai-tiny .y-ai-fix-step, .yoofloe-ai.y-ai-tiny .y-ai-fix-note { display:none; }
+.yoofloe-ai.y-ai-tiny .y-ai-fix-copy { flex-basis:7rem; }
+@container y-ai-composer (max-width:440px) {
+  .yoofloe-ai .y-ai-fix-actions { flex:1 0 100%; }
+  .yoofloe-ai .y-ai-fix-actions > button { flex:1 1 auto; }
+}
 .yoofloe-ai button.y-ai-how-to-ask { flex:none; height:auto; min-height:24px; padding:2px 3px; border:0; box-shadow:none; background:transparent; color:var(--text-accent); font-size:var(--font-ui-smaller); }
 .yoofloe-ai button.y-ai-how-to-ask:hover { background:var(--background-modifier-hover); }
 .yoofloe-ai.y-ai-tiny .y-ai-draft-hints, .yoofloe-ai.y-ai-keyboard.y-ai-compact .y-ai-note-access { display:none; }
@@ -52,6 +75,10 @@
 .modal.y-ai-guide .modal-content { min-height:0; overflow:auto; padding:0; font-size:var(--font-ui-small); line-height:1.45; }
 .y-ai-guide .y-ai-guide-body { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; overflow-wrap:anywhere; }
 .y-ai-guide .y-ai-guide-body p { margin:0; }
+.y-ai-guide .y-ai-keep-reference { display:flex; align-items:center; gap:8px; min-height:36px; cursor:pointer; }
+.y-ai-guide .y-ai-keep-reference input { flex:none; margin:0; }
+.y-ai-guide .y-ai-keep-reference input:focus-visible { outline:2px solid var(--interactive-accent); outline-offset:2px; }
+.y-ai-guide .y-ai-guide-body:lang(ko) { word-break:keep-all; }
 .y-ai-guide .y-ai-guide-muted { color:var(--text-muted); }
 .y-ai-guide .y-ai-guide-option { padding:9px 11px; background:var(--background-secondary); border-radius:var(--radius-s); white-space:pre-wrap; user-select:text; }
 .y-ai-guide .y-ai-guide-option[tabindex] { max-height:28vh; overflow:auto; }
